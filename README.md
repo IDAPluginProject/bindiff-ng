@@ -1,127 +1,335 @@
-![BinDiff Logo](docs/images/bindiff-lockup-vertical.png)
-<!-- disableFinding("Ninja") -->
+# BinDiff-NG
 
-Copyright 2011-2026 Google LLC.
+Compare two builds of a program, see why functions matched, and carry your
+analysis forward in IDA. This fork of [Google BinDiff](https://github.com/google/bindiff)
+adds a dockable Qt workbench, Python bindings to the C++ engine, and new ways
+to match functions across builds.
 
-# BinDiff
+[Get started](#get-started) · [IDA workbench](#ida-workbench) ·
+[Matching quality](#matching-quality) · [Performance](#performance) ·
+[Library API](#use-bindiff-as-a-library) · [Build from source](#build-from-source)
 
-This repository contains the BinDiff source code. BinDiff is an open-source
-comparison tool for binary files to quickly find differences and similarities
-in disassembled code.
+![Workbench filtered to changed graphs with the Match inspector open on _xor](docs/images/workbench.png)
 
-## Table of Contents
+*The [insider fixture](fixtures/insider) compiled with GCC and LCC. Of 108
+matches, 79 have a changed graph. The selected pair shares seven basic blocks,
+but its entry point and instructions changed. These screenshots show the
+plugin’s Qt widgets rendered offscreen with the bundled data, outside IDA.*
 
-- [About BinDiff](#about-bindiff)
-- [Quickstart](#quickstart)
-- [Documentation](#documentation)
-- [Codemap](#codemap)
-- [Building from Source](#building-from-source)
-- [License](#license)
-- [Getting Involved](#getting-involved)
+## What changed and why
 
-## About BinDiff
+Imagine you named hundreds of functions in one build and now have a new
+build with stripped symbols. You want to reuse that work without turning
+a plausible match into a misleading name.
 
-BinDiff is an open-source comparison tool for binary files, that assists
-vulnerability researchers and engineers to quickly find differences and
-similarities in disassembled code.
+| Problem | What the fork changes | Why it helps |
+| --- | --- | --- |
+| A tiny function can score 1.00 against an unrelated function. | The inspector puts the matching method, coverage and change flags beside the score. | You can see whether the match came from a byte hash or from address order. |
+| A bulk rename can overwrite careful analysis. | Preview each outcome and select just the replacements. | Review the risky edits together before writing anything. |
+| A rerun can rediscover a copied name and treat it as fresh evidence. | **Compare again** carries confirmed pairs into the next run and restores their marks. | Your decisions guide matching in neighboring functions and remain visible afterward. |
+| Comparing a series of releases takes repeated manual work. | Call the same engine from Python and read its SQLite results directly. | Automate comparisons and reports, then open only the pairs that need judgment in IDA. |
 
-With BinDiff, researchers can identify and isolate fixes for vulnerabilities in
-vendor-supplied patches. It can also be used to port symbols and comments
-between disassemblies of multiple versions of the same binary. This makes
-tracking changes over time easier and allows organizations to retain analysis
-results and enables knowledge transfer among binary analysts.
+## Get started
 
-### Use Cases
+- **For the workbench shown here**, [build `fork-next` from source](#build-from-source).
+  [Release v8.1.4](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.1.4)
+  predates this interface. Its plugin ZIP, CPython 3.10+ wheels and BinExport
+  archives are available for users of that version.
+- **To try a comparison without IDA**, build the CLI and run the
+  [sample comparison](#compare-the-sample-files). The disassemblies are included.
+- **For your own binaries**, use [BinExport](https://github.com/google/binexport)
+  with a [supported disassembler](docs/disassemblers.md). A `.BinExport` file
+  describes one disassembly. A `.BinDiff` file is the SQLite result of comparing
+  two of them. Keep both exports for graph and unmatched-function views.
 
-* Compare binary files for x86, MIPS, ARM, PowerPC, and other architectures
-  supported by popular [disassemblers](docs/disassemblers.md).
-* Identify identical and similar functions in different binaries
-* Port function names, comments and local names from one disassembly to the
-  other
-* Detect and highlight changes between two variants of the same function
+## IDA workbench
 
-## Quickstart
+### Review a match
 
-If you want to just get started using BinDiff, download prebuilt installation
-packages from the
-[releases page](https://github.com/google/bindiff/releases).
+Compare the open database with a binary, an IDA database or a `.BinExport`.
+The plugin can help install BinExport if it’s missing. It runs the comparison
+in a worker process and reports progress in the dock. Cancel during matching
+to inspect the partial result. The workbench runs inside IDA without the
+separate Java GUI.
 
-Note: BinDiff relies on a separate disassembler. Out of the box, it ships with
-support for IDA Pro, Binary Ninja and Ghidra. The [disassemblers page](docs/disassemblers.md) lists the supported configurations.
+Use **Matches** for paired functions, **Only here** and **Only there** for
+unmatched ones, and **Overview** for totals. Turn on **Follow selection** to
+move IDA’s disassembly as you move through the table.
 
-## Documentation
+| View | When to use it |
+| --- | --- |
+| **Needs a look** | Review every Check or Weak match, plus Strong matches whose graph changed. |
+| **Ready to port** | See which names the other side has and preview what an import would change. |
+| **All** | Search the full result by name, address, matching step or change type. |
 
-A subset of the existing [manual](https://www.zynamics.com/bindiff/manual) is
-available in the [`docs/` directory](docs/README.md).
+The **Match inspector** explains which algorithm paired two functions and
+shows similarity, block coverage, instruction counts and edge counts. **Trust**
+combines the matching method with similarity and coverage. Even a high score
+from address order alone warrants review. For example, the sample comparison
+pairs `_cexit` with `_free` at **1.00 similarity** using address sequence.
+That score describes how closely the bodies line up. It doesn’t establish
+that the functions do the same job. Open **Graphs** to compare flow graphs
+before verifying the pair or replacing it by hand.
 
-## Codemap
+### Narrow the table
 
-BinDiff contains the following components:
+Try `changed:graph sim:<0.8` to find structural changes below 80% similarity,
+or `trust:check found-by:hash` to inspect a matching method. Recognized terms
+become removable chips. You can also search by `coverage:` and `state:`.
 
-* [`cmake`](cmake) - CMake build files declaring external dependencies
-* [`fixtures`](fixtures) - A collection of test files to exercise the BinDiff
-  core engine
-* [`ida`](ida) - Integration with the IDA Pro disassembler
-* [`java`](java) - Java source code. This contains the the BinDiff visual diff
-  user interface and its corresponding utility library.
-* [`match`](match) - Matching algorithms for the BinDiff core engine
-* [`packaging`](packaging) - Package sources for the installation packages
-* [`tools`](tools) - Helper executables that are shipped with the product
+![Modify filters with an Outcome include, a regular-expression exclusion and a suspended negated Trust rule](docs/images/filter-rules.png)
 
-## Building from Source
+**Modify filters** works on individual columns, including hidden ones. Match
+case, whole words or regular expressions, negate a condition, or suspend a
+rule without deleting it. If any include rules are active, a row must satisfy
+at least one. An exclude always wins. You can sort and filter on the predicted
+**Outcome** before changing the database.
 
-The instruction below should be enough to build both the native code and the
-Java based components.
+### Preview a port and compare again
 
-More detailed build instructions will be added at a later date. This includes
-ready-made `Dockerfile`s and scripts for building the installation packages.
+![Ready to port shows 16 new names, 18 replacements and 74 below the similarity threshold](docs/images/port-preview.png)
 
-### Native code
+At the 0.50 similarity floor in this example, 34 names qualify. **Review the
+18** selects just the replacements. You can inspect the proposed rename from
+`__chkstk` to `__stackprobe` separately from assigning a name to `sub_4045D0`.
 
-BinDiff uses CMake to generate its build files for those components that consist
-of native C++ code.
+- Transfer function names, function and instruction comments, Hex-Rays
+  pseudocode comments, stack-variable names, prototypes and local type
+  definitions. The plugin filters generated comments and reports skipped or
+  refused edits.
+- Track each port in the current session and undo individual name changes.
+  The undo history ends when the session closes. Save the result explicitly
+  or enable one-minute autosave.
+- **Compare again** can keep every pair or just verified, manually paired
+  and previously ported matches. The engine uses the retained pairs to find
+  neighbors and recalculates their scores. See [how confirmed matches survive a rerun](python/bindiff/rediff.py).
 
-The following build dependencies are required:
+The [plugin guide](python/ida_plugin/README.md) covers search syntax, the
+session history and the GUI test harness.
 
-*   [BinExport](https://github.com/google/binexport) 12, the companion plugin
-    to BinDiff that also contains a lot of shared code
-*   Boost 1.83.0 or higher (a partial copy of 1.83.0 ships with BinExport and
-    will be used automatically)
-*   [CMake](https://cmake.org/download/) 3.14 or higher
-*   [Ninja](https://ninja-build.org/) for speedy builds
-*   GCC 15 or a recent version of Clang on Linux/macOS. On Windows, use the
-    Visual Studio 2022 compiler and the Windows SDK for Windows 11.
-*   Git 1.8 or higher
-*   Dependencies that will be downloaded:
-    *   Abseil, GoogleTest, Protocol Buffers (3.14), and SQLite3
-    *   Binary Ninja SDK
-    *   IDA SDK
+## Matching quality
 
-The general build steps are the same on Windows, Linux and macOS. The following
-shows the commands for Linux.
+The fork adds two sources of evidence to the [default matching order](bindiff.json).
+**Imports** compares the external functions each function calls. **Prototypes**
+uses type information collected from IDA. Both read
+[metadata sidecars](bindiff_metadata.proto) alongside the exports. Existing
+exports still work without them.
 
-Next, configure the build directory and generate build files:
+The order matters. Once a step takes a pair, later steps lose both candidates.
+The fork changes three decisions in that process.
+
+1. **Check calls before following them.** When paired blocks call the same
+   number of functions, matching by position can pair unrelated callees and
+   propagate that mistake. If both bodies have instruction counts, the
+   [call-reference check](match/call_graph.h) rejects a candidate when the
+   shorter body is less than half the length of the longer one.
+2. **Leave uncertain pairs available.** Disabling the
+   [sequence variant of call-sequence matching](https://github.com/mahmoudimus/bindiff-ng/commit/57a6932)
+   by default let later passes recover better pairs. In that experiment,
+   correct matches rose from 924 to 932 and wrong matches fell from 484 to 212.
+3. **Resolve competing claims together.** For the remaining candidates,
+   [global assignment](match/function_neighbour_assignment.cc) requires at
+   least three agreeing call-graph neighbors and maximizes total agreement
+   across pairs. A locally ambiguous choice can become clear when another
+   function has a much stronger claim on one candidate.
+
+You can change the matching steps and [raise the limits for large functions](python/README.md#large-function-bodies)
+before loading the exports.
+
+### What changed on the bundled fixtures
+
+We compared the same engine with import matching off and on, with name
+matching disabled in both runs. The four [fixture pairs](fixtures) contain
+1,098 human-confirmed function pairs. Recall is the fraction recovered.
+
+| Import matching | Correct | Wrong | Missed | Recall |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 661 | 213 | 224 | 60.2% |
+| On | 714 | 168 | 216 | 65.0% |
+
+The net gain was **53 correct pairs**, 52 of them in libssl. The change also
+displaced 36 previously correct pairs. Check your own corpus before relying
+on the aggregate. The [prototype experiment](https://github.com/mahmoudimus/bindiff-ng/commit/df53d2e)
+used a separate nine-pair corpus of coreutils, diffutils and findutils.
+
+To reproduce the table, use the [native build and Python protobuf files](#build-from-source)
+with the fork’s default configuration. The script reads the CLI’s effective
+configuration, so user overrides can change the result.
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+python3 tools/scripts/measure_groundtruth.py --bindiff build/out/bindiff --compare
 ```
 
-Finally, invoke the actual build. Binaries will be placed in `build/`:
+## Performance
 
-```bash
-cmake --build build --config Release
-(cd build; ctest --build-config Release --output-on-failure)
-cmake --install build --config Release
+**Repeated comparisons.** The optional [resident service](python/bindiff/server.py)
+identifies exports by SHA-256 and caches completed comparisons. Concurrent
+requests for the same pair share one run. The Python bindings release the GIL
+during matching, so independent comparisons can run concurrently.
+
+| Input pair | Combined size | Cold request | Cached request |
+| --- | ---: | ---: | ---: |
+| insider | 0.3 MB | 74 ms | 1 ms |
+| libssl | 2.0 MB | 165 ms | 7 ms |
+| mydoom | 0.5 MB | 67 ms | 3 ms |
+| benchmark | 53.9 MB | 3,040 ms | 217 ms |
+
+These [service timings](https://github.com/mahmoudimus/bindiff-ng/commit/b97480b)
+measure reuse of a finished result. The first request still pays the full
+matching cost.
+
+**Interactive filtering.** The workbench reuses search text across rules,
+narrows the previous result when possible, and caches port outcomes by match.
+The [filter benchmark](https://github.com/mahmoudimus/bindiff-ng/commit/502ae4c)
+checked that both implementations returned the same rows on 10,163 matches.
+
+| Filter | Original evaluation | Optimized evaluation |
+| --- | ---: | ---: |
+| One substring | 8.3 ms | 2.3 ms |
+| Two includes and one exclude | 15.4 ms | 3.8 ms |
+| Regular expression | 16.4 ms | 9.2 ms |
+
+**Bulk imports.** Comment and pseudocode transfer plans batch instruction
+lookups across matches. The plugin also caches comments from the other export.
+For CPU profiles of the native matcher and experiments that failed to improve
+it, see [Profiling the differ](docs/profiling.md).
+
+## Use BinDiff as a library
+
+The Python distribution is `bindiff-ng`. Import it as `bindiff`. Once you have
+two exports, you can run comparisons without opening IDA, launching the Java
+GUI or parsing CLI output.
+
+### Run the engine from Python
+
+After [building the extension](#python-bindings-and-ida-plugin), run this
+from the repository root with `PYTHONPATH=python python3`. It compares the
+bundled files, writes a fresh database and groups matches by the algorithm
+that found them. The temporary directory is removed when the example exits.
+
+```python
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import bindiff
+
+primary = "fixtures/insider/insider_gcc.BinExport"
+secondary = "fixtures/insider/insider_lcc.BinExport"
+
+with TemporaryDirectory() as directory:
+    result = str(Path(directory) / "comparison.BinDiff")
+    status = bindiff.diff(primary, secondary, result)
+    if status != 0:
+        raise RuntimeError(f"BinDiff failed with code {status}")
+
+    with bindiff.BinDiffDatabase.open(result) as db:
+        counts = Counter(pair.algorithm for pair in db)
+        print(f"{db.num_matches()} matches")
+        for algorithm, count in counts.most_common(5):
+            print(count, algorithm)
 ```
 
-### Building without IDA
+With the fork’s defaults, the example finds 108 matches, including 66 by
+name hash and 18 by address sequence. For a build pipeline, keep the
+database as an artifact and compare the breakdown across releases. A sudden
+increase in positional matches is a reason to inspect a sample before
+transferring names.
 
-To build without IDA, simply change the above configuration step to
+### Read an existing result without the extension
+
+The reader only needs Python 3.10+ with SQLite. After running the
+[sample comparison](#compare-the-sample-files), start `PYTHONPATH=python python3` in
+the repository root and try this example.
+
+```python
+from bindiff import BinDiffDatabase
+
+with BinDiffDatabase.open("build/sample/insider_gcc_vs_insider_lcc.BinDiff") as db:
+    print(f"{db.num_matches()} matches")
+    for pair in db.matches()[:5]:
+        print(pair.name_primary, pair.name_secondary, pair.similarity)
+```
+
+The [database API](python/bindiff/database.py) opens read-only by default.
+Writable sessions support manual pairing, verification, deletion, commit
+and rollback. Use `db.instruction_matches(pair.id)` to map individual
+instruction addresses within a matched function.
+
+### Choose how to integrate
+
+| Goal | Interface |
+| --- | --- |
+| Report progress or cancel | Pass `progress=callback` to [`bindiff.diff`](python/bindiff/core.pyx). The callback receives the step name, index, step count and match count. Returning `False` saves a partial result. |
+| Resume with fixed pairs | `bindiff.incremental_diff(primary, secondary, seed, output)` keeps all applicable pairs in the seed and returns the number of new matches or a negative error code. Supply a separate output path to preserve the seed. |
+| Customize a run | Use `bindiff.set_config()` between runs. Configuration is process-wide. Supplying a matching-step list replaces the entire list. |
+| Share results across processes | Run the [resident service](python/bindiff/server.py) and use a [blocking or asynchronous Qt client](python/bindiff/client.py). |
+| Embed in a C++ build | Link the in-tree [`bindiff_shared` static target](CMakeLists.txt). See [`Read`, `MatchingContext` and `Diff`](differ.h) and the [binding implementation](python/bindiff/wrappers.cc) for setup and cleanup. These are source-level interfaces. |
+
+## Build from source
+
+Use a recent CMake, Ninja, Git and a C++20 compiler. Keep BinExport next to
+the fork. CMake uses BinExport’s bundled Boost headers and downloads the other
+native dependencies. These shell commands build the CLI and both native
+test suites without the IDA SDK. Omit `-DBINEXPORT_ENABLE_IDAPRO=OFF` for
+the native IDA plugins and SDK tests.
 
 ```bash
+git clone https://github.com/google/binexport.git
+git clone -b fork-next https://github.com/mahmoudimus/bindiff-ng.git
+cd bindiff-ng
 cmake -S . -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DBINEXPORT_ENABLE_IDAPRO=OFF
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBINEXPORT_ENABLE_IDAPRO=OFF \
+  -DBUILD_TESTING=ON -DBINDIFF_BUILD_TESTING=ON
+cmake --build build/out --target all _deps/binexport-build/all
+ctest --test-dir build/out --output-on-failure
 ```
+
+### Compare the sample files
+
+```bash
+mkdir -p build/sample
+build/out/bindiff --config=bindiff.json \
+  --primary=fixtures/insider/insider_gcc.BinExport \
+  --secondary=fixtures/insider/insider_lcc.BinExport \
+  --output_dir=build/sample
+```
+
+### Python bindings and IDA plugin
+
+Use the Python environment that will load the extension. Generate both
+protobuf modules with the compiler from the same native build. The fixture
+benchmark only needs these modules and the Python protobuf runtime.
+
+```bash
+python3 -m pip install 'protobuf>=7.35.1'
+PROTOC=build/out/_deps/protobuf-build/protoc
+mkdir -p python/bindiff/_pb
+touch python/bindiff/_pb/__init__.py
+"$PROTOC" -I ../binexport --python_out=python/bindiff/_pb binexport2.proto
+"$PROTOC" -I . --python_out=python/bindiff/_pb bindiff_metadata.proto
+```
+
+For an in-place development build, use the interpreter and architecture
+that IDA uses. Keep a dedicated SDK-free build directory for the extension.
+The linker scans the directory for archives and can pick up libraries for
+other platforms from an unpacked IDA SDK. Rebuild the extension after
+changing the native engine.
+
+```bash
+python3 -m pip install 'setuptools>=77' wheel 'Cython>=3'
+export BINDIFF_BUILD_DIR="$PWD/build/out"
+(cd python && python3 setup.py build_ext --inplace)
+```
+
+On macOS or Linux, [the development installer](tools/scripts/install_dev_plugin.sh)
+links the manifest and Python directory into IDA’s plugins folder. It
+**replaces the existing `bindiff-ng` plugin directory**. Back up local edits
+there before running `tools/scripts/install_dev_plugin.sh`, then restart IDA.
+Avoid linking the whole repository because the build tree links back to it.
+
+See also the [architecture](python/ARCHITECTURE.md), [manual](docs/README.md)
+and [matching concepts](docs/concepts.md).
 
 ### Java GUI and yFiles
 
@@ -184,6 +392,8 @@ Projects using BinDiff:
   AV byte signatures from sets of similar binaries.
 
 ## License
+
+Copyright 2011-2026 Google LLC.
 
 BinDiff is licensed under the terms of the Apache license. See
 [LICENSE](LICENSE) for more information.
