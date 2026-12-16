@@ -171,7 +171,14 @@ jobs:
               working-directory: build
               shell: bash
               run: |
+                  # Python builds a universal2 extension. Both slices need
+                  # the engine, even when the runner itself is arm64.
+                  extra=()
+                  if [ "$RUNNER_OS" = macOS ]; then
+                    extra+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64")
+                  fi
                   cmake "${GITHUB_WORKSPACE}" -G Ninja \
+                    "${extra[@]}" \
                     "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}" \
                     "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON" \
                     "-DBINDIFF_BINEXPORT_DIR=${GITHUB_WORKSPACE}/build/binexport" \
@@ -339,12 +346,23 @@ jobs:
                   sys.exit(1 if failed else 0)
                   CHECK
 
-            # The property an abi3 wheel exists for, checked rather than
-            # assumed: it has to load on interpreters it was never built
-            # against. Only the manylinux image carries several, and they are
-            # already there, so this runs where it is free. Free-threaded
-            # builds are skipped -- Py_GIL_DISABLED is a different ABI and pip
-            # correctly refuses an abi3 wheel on it.
+            # Python's dynamic lookup can leave an entire architecture's
+            # engine unresolved while the native import test still passes.
+            - name: Check both macOS engine slices
+              if: steps.gate.outputs.run == 'yes' && runner.os == 'macOS'
+              shell: bash
+              run: |
+                  module="$RUNNER_TEMP/core.abi3.so"
+                  unzip -p wheelhouse/*universal2.whl bindiff/core.abi3.so > "$module"
+                  lipo "$module" -verify_arch arm64 x86_64
+                  for cpu in arm64 x86_64; do
+                    nm -arch "$cpu" -u "$module" > "$RUNNER_TEMP/undefined-$cpu"
+                    if grep -E '8security(7bindiff|9binexport)' "$RUNNER_TEMP/undefined-$cpu"; then
+                      echo "::error::Missing native engine symbols for $cpu"
+                      exit 1
+                    fi
+                  done
+
             # The property an abi3 wheel exists for, checked rather than
             # assumed: it has to load on interpreters it was never built
             # against. Only the manylinux image carries several, and they are
