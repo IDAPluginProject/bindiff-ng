@@ -21,7 +21,7 @@ on:
             binexport_ref:
                 description: "BinExport commit or ref to build"
                 required: false
-                default: "21bfa4743e3b7cf70f2f631e53719d5e5412adda"
+                default: "77c09ad0ab50765788fa8fb71da6b2fb1114ccb0"
                 type: string
 
 concurrency:
@@ -71,7 +71,7 @@ jobs:
               uses: actions/checkout@v4
               with:
                   repository: google/binexport
-                  ref: ${{ inputs.binexport_ref || '21bfa4743e3b7cf70f2f631e53719d5e5412adda' }}
+                  ref: ${{ inputs.binexport_ref || '77c09ad0ab50765788fa8fb71da6b2fb1114ccb0' }}
                   path: binexport
                   persist-credentials: false
 

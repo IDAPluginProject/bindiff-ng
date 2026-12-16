@@ -31,10 +31,11 @@ a plausible match into a misleading name.
 
 ## Get started
 
-- **For the workbench shown here**, [build `fork-next` from source](#build-from-source).
-  [Release v8.1.4](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.1.4)
-  predates this interface. Its plugin ZIP, CPython 3.10+ wheels and BinExport
-  archives are available for users of that version.
+- **For the workbench shown here**, install `bindiff-plugin-v8.2.0.zip` from
+  [v8.2.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.2.0)
+  with IDA's plugin manager or [build from source](#build-from-source).
+  The release also provides CPython 3.10+ wheels for standalone use and
+  platform-specific BinExport plugins.
 - **To try a comparison without IDA**, build the CLI and run the
   [sample comparison](#compare-the-sample-files). The disassemblies are included.
 - **For your own binaries**, use [BinExport](https://github.com/google/binexport)

@@ -120,6 +120,7 @@ jobs:
               uses: actions/checkout@v4
               with:
                   repository: google/binexport
+                  ref: 77c09ad0ab50765788fa8fb71da6b2fb1114ccb0
                   path: build/binexport
                   persist-credentials: false
 
