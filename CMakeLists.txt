@@ -322,13 +322,14 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
 
   add_executable(call_graph_test call_graph_test.cc)
   target_link_libraries(call_graph_test
+    absl::status
+    absl::status_matchers
     bindiff_test_util
     bindiff_test_base
     bindiff_shared
     binexport_shared
   )
   gtest_discover_tests(call_graph_test)
-
 
   add_executable(change_classifier_test change_classifier_test.cc)
   target_link_libraries(change_classifier_test
@@ -337,6 +338,16 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
     bindiff_shared
   )
   gtest_discover_tests(change_classifier_test)
+
+  add_executable(config_test config_and_colors_test.cc)
+  target_link_libraries(config_test
+    absl::status_matchers
+    bindiff_test_base
+    bindiff_test_util
+    bindiff_shared
+    binexport_testing
+  )
+  gtest_discover_tests(config_test)
 
   add_executable(database_writer_test database_writer_test.cc)
   target_link_libraries(database_writer_test
@@ -398,6 +409,7 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
 
   add_executable(flow_graph_test flow_graph_test.cc)
   target_link_libraries(flow_graph_test
+    absl::status_matchers
     bindiff_test_base
     bindiff_test_util
     bindiff_shared
