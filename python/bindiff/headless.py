@@ -1090,7 +1090,22 @@ def run_headless(args: Sequence[str], *,
         # Passed only when cancellation is actually possible, so a worker run
         # any other way leaves stdin alone.
         command.append(_CANCEL_FLAG)
-    command += list(args)
+    # The UI can have many custom feature steps. Keep the serialized settings
+    # off the OS command line and give concurrent workers separate snapshots.
+    if (len(args) >= 6 and args[0] in ("diff", "incremental", "pipeline")
+            and args[-2] == "--matching-json"):
+        try:
+            with tempfile.TemporaryDirectory(prefix="bindiff-matching-") as tmp:
+                snapshot = Path(tmp) / "matching.json"
+                snapshot.write_text(args[-1], encoding="utf-8")
+                command += [*args[:-2], "--matching-file", str(snapshot)]
+                return _run_worker(command, timeout, runner, on_progress, cancel)
+        except OSError as exc:
+            return StageResult(False, "worker", message=str(exc))
+    return _run_worker(command + list(args), timeout, runner, on_progress, cancel)
+
+
+def _run_worker(command, timeout, runner, on_progress, cancel) -> StageResult:
     sink = _ProgressSink(on_progress)
 
     if runner is None:
@@ -1142,6 +1157,20 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     command, rest = argv[0], argv[1:]
     try:
+        if (command in ("diff", "incremental", "pipeline") and len(rest) >= 5
+                and rest[-2] == "--matching-file"):
+            import bindiff
+            from bindiff.matching import validate_config
+
+            snapshot = json.loads(Path(rest[-1]).read_text(encoding="utf-8"))
+            validate_config(snapshot)
+            # set_config starts from compiled defaults. Preserve the worker's
+            # own graph limits and other preferences, overriding only the lists.
+            config = bindiff.get_config()
+            for key in ("function_matching", "basic_block_matching"):
+                config[key] = snapshot[key]
+            bindiff.set_config(config)
+            rest = rest[:-2]
         if command == "export" and len(rest) == 2:
             result = export(rest[0], rest[1])
         elif command == "diff" and len(rest) == 3:

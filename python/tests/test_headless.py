@@ -824,3 +824,105 @@ class TestWorkerEnvironmentFindsTheExtension:
         env = worker_environment({"BINDIFF_PACKAGE_DIR": "/opt/x",
                                   "PYTHONPATH": "/somewhere"})
         assert env["PYTHONPATH"].split(os.pathsep) == ["/opt/x", "/somewhere"]
+
+
+def _matching_snapshot():
+    return {
+        "function_matching": [
+            {"name": "function: hash matching", "confidence": 0.77},
+            {"name": "function: name hash matching", "confidence": 0.83},
+        ],
+        "basic_block_matching": [
+            {"name": "basicBlock: instruction count matching", "confidence": 0.5}
+        ],
+    }
+
+
+@pytest.mark.requires_extension
+@pytest.mark.e2e
+def test_matching_snapshot_reaches_native_steps(insider_pair, tmp_path):
+    from ida_plugin.diff_runner import worker_arguments
+
+    matching = _matching_snapshot()
+    output = tmp_path / "selected.BinDiff"
+    args = worker_arguments(*insider_pair, output, matching_config=matching)
+    matching["function_matching"].clear()  # edits after launch cannot change it
+    records = []
+    result = run_headless(args, interpreter=Path(sys.executable), timeout=60,
+                          on_progress=records.append)
+    assert result.ok, result.message
+    names = [r["message"] for r in records if r["stage"] == "diff"]
+    assert list(dict.fromkeys(names)) == [
+        step["name"] for step in _matching_snapshot()["function_matching"]
+    ]
+
+    # The worker also honored the basic-block list. Two implicit algorithms
+    # (propagation and manual) are always registered by the engine.
+    import sqlite3
+    with sqlite3.connect(output) as db:
+        names = [row[0] for row in db.execute("SELECT name FROM basicblockalgorithm")]
+    assert "basicBlock: instruction count matching" in names
+    assert "basicBlock: string references matching" not in names
+
+
+@pytest.mark.parametrize("command,args", [
+    ("diff", ["a.BinExport", "b.BinExport", "out"]),
+    ("incremental", ["a.BinExport", "b.BinExport", "seed", "out"]),
+    ("pipeline", ["a.BinExport", "b.BinExport", "out", "--keep", "seed"]),
+])
+def test_matching_snapshot_preserves_settings_and_seed(
+        command, args, monkeypatch, tmp_path):
+    import bindiff
+    from bindiff import headless
+
+    config = _matching_snapshot()
+    snapshot = tmp_path / "matching.json"
+    snapshot.write_text(json.dumps(config), encoding="utf-8")
+    state = {"num_threads": 3, "function_matching": []}
+    monkeypatch.setitem(vars(bindiff), "get_config", state.copy)
+    monkeypatch.setitem(vars(bindiff), "set_config", state.update)
+    calls = []
+
+    def capture(*inputs, **kwargs):
+        calls.append((inputs, state.copy()))
+        return StageResult(True, "diff")
+
+    monkeypatch.setattr(headless, "diff", capture)
+    monkeypatch.setattr(headless, "incremental", capture)
+    assert main([command, *args, "--matching-file", str(snapshot)]) == 0
+    assert calls[0][1] == {"num_threads": 3, **config}
+    if command != "diff":
+        assert calls[0][0][2] == "seed"
+
+
+def test_matching_snapshot_avoids_long_command_and_cleans_up():
+    from ida_plugin.diff_runner import worker_arguments
+
+    config = _matching_snapshot()
+    config["function_matching"] += [
+        {"name": f"function: feature custom-{i}/v1", "confidence": 0.7}
+        for i in range(1000)
+    ]
+    files = []
+
+    def run(cmd, **kwargs):
+        assert cmd[-2] == "--matching-file"
+        files.append(Path(cmd[-1]))
+        assert json.loads(files[0].read_text(encoding="utf-8")) == config
+        return subprocess.CompletedProcess(cmd, 1, StageResult(False, "diff").to_json())
+
+    args = worker_arguments("a", "b", "out", seed="seed", matching_config=config)
+    assert not run_headless(args, interpreter=Path("/python"), runner=run).ok
+    assert not files[0].exists()
+
+
+def test_matching_snapshot_rejects_empty_before_starting_worker_diff(tmp_path):
+    from ida_plugin.diff_runner import worker_arguments
+
+    config = _matching_snapshot()
+    config["basic_block_matching"] = []
+    result = run_headless(worker_arguments(
+        "a.BinExport", "b.BinExport", tmp_path / "out", matching_config=config),
+        interpreter=Path(sys.executable), timeout=60)
+    assert not result.ok
+    assert result.message.startswith("ValueError:")

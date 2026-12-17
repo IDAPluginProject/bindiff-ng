@@ -856,132 +856,201 @@ if IDA_AVAILABLE:
                 self.on_activated(rows[index.row()])
 
     class AlgorithmConfigDialog(QtWidgets.QDialog):
-        """Enable, disable, reorder and re-weight the matching algorithms.
-
-        Writes straight through to the engine config, so everything here takes
-        effect on the next diff -- confidence included. The engine used to read
-        confidence once per process, which made it look editable and silently
-        ignore the edit; it now reads a snapshot that this rebuilds.
-        """
+        """Edit ordered matching lists without changing the engine until OK."""
 
         def __init__(self, config: dict, on_apply: Callable[[dict], None],
-                     parent=None) -> None:
+                     parent=None, *, preset=None, custom=None) -> None:
             super().__init__(parent)
-            self.setWindowTitle("BinDiff - Matching Algorithms")
-            self.resize(640, 560)
-            self._config = config
-            self._on_apply = on_apply
+            from bindiff.matching import catalog, identify_preset
 
-            self._tabs = QtWidgets.QTabWidget(self)
-            self._function_list = self._build_list("function_matching")
-            self._basic_block_list = self._build_list("basic_block_matching")
+            self.setWindowTitle("BinDiff — Matching algorithms")
+            self.resize(740, 620)
+            self._on_apply = on_apply
+            self._catalog = catalog()
+            self.custom_config = custom
+            self.preset_name = preset or identify_preset(config)
+
+            self._preset = QtWidgets.QComboBox()
+            self._preset.addItems(["Default", "Experimental", "Custom"])
+            self._preset.setCurrentText(self.preset_name)
+            self._preset.currentTextChanged.connect(self._switch)
+            self._description = QtWidgets.QLabel()
+            self._description.setWordWrap(True)
+            header = QtWidgets.QHBoxLayout()
+            header.addWidget(QtWidgets.QLabel("Preset"))
+            header.addWidget(self._preset)
+            header.addWidget(self._description, 1)
+
+            self._tabs = QtWidgets.QTabWidget()
+            self._function_list = self._build_list()
+            self._basic_block_list = self._build_list()
             self._tabs.addTab(self._function_list, "Functions")
             self._tabs.addTab(self._basic_block_list, "Basic blocks")
 
+            actions = QtWidgets.QHBoxLayout()
+            self._up = QtWidgets.QPushButton("Move up")
+            self._down = QtWidgets.QPushButton("Move down")
+            for button in (self._up, self._down):
+                button.setAutoDefault(False)
+                actions.addWidget(button)
+            self._up.clicked.connect(lambda: self._move(-1))
+            self._down.clicked.connect(lambda: self._move(1))
+            self._tabs.currentChanged.connect(self._update_controls)
             note = QtWidgets.QLabel(
-                "Unchecked algorithms are not run. Order is priority order; "
-                "drag to reorder. Confidence weights how much a match from an "
-                "algorithm is trusted -- double-click to edit. All of it "
-                "applies to the next diff.")
+                "Checked rows run in order. Double-click a confidence to edit "
+                "its weight (0–1). Changes apply to the next comparison.")
             note.setWordWrap(True)
+            actions.addWidget(note, 1)
 
-            buttons = QtWidgets.QDialogButtonBox()
-            try:
-                standard = QtWidgets.QDialogButtonBox.StandardButton
-                buttons.setStandardButtons(standard.Ok | standard.Cancel
-                                           | standard.RestoreDefaults)
-            except AttributeError:
-                buttons.setStandardButtons(
-                    QtWidgets.QDialogButtonBox.Ok
-                    | QtWidgets.QDialogButtonBox.Cancel
-                    | QtWidgets.QDialogButtonBox.RestoreDefaults)
+            box = QtWidgets.QDialogButtonBox
+            standard = getattr(box, "StandardButton", box)
+            buttons = box(standard.Ok | standard.Cancel | standard.RestoreDefaults)
+            self._restore = buttons.button(standard.RestoreDefaults)
+            self._restore.clicked.connect(lambda: self._switch("Default"))
             buttons.accepted.connect(self._apply)
             buttons.rejected.connect(self.reject)
 
             layout = QtWidgets.QVBoxLayout(self)
-            layout.addWidget(note)
+            layout.addLayout(header)
             layout.addWidget(self._tabs, 1)
+            layout.addLayout(actions)
             layout.addWidget(buttons)
+            self._populate(config)
 
-        def _build_list(self, key: str) -> QtWidgets.QTableWidget:
-            """One row per algorithm: enabled, name, editable confidence."""
-            steps = self._config.get(key, [])
-            table = QtWidgets.QTableWidget(len(steps), 2)
+        def _build_list(self) -> QtWidgets.QTableWidget:
+            table = QtWidgets.QTableWidget(0, 2)
             table.setHorizontalHeaderLabels(["Algorithm", "Confidence"])
-            table.verticalHeader().setVisible(False)
             table.setSelectionBehavior(_select_rows())
-            try:
-                table.setDragDropMode(
-                    QtWidgets.QAbstractItemView.DragDropMode.InternalMove)
-            except AttributeError:
-                table.setDragDropMode(QtWidgets.QAbstractItemView.InternalMove)
-
-            for row, step in enumerate(steps):
-                name_item = QtWidgets.QTableWidgetItem(step["name"])
-                name_item.setData(Qt.UserRole, step["name"])
-                try:
-                    name_item.setFlags(
-                        (name_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                        | Qt.ItemFlag.ItemIsUserCheckable)
-                    name_item.setCheckState(Qt.CheckState.Checked)
-                except AttributeError:
-                    name_item.setFlags((name_item.flags() & ~Qt.ItemIsEditable)
-                                       | Qt.ItemIsUserCheckable)
-                    name_item.setCheckState(Qt.Checked)
-                table.setItem(row, 0, name_item)
-
-                confidence = QtWidgets.QTableWidgetItem(
-                    f"{float(step.get('confidence', 0.0)):.2f}")
-                table.setItem(row, 1, confidence)
-
-            try:
-                table.horizontalHeader().setSectionResizeMode(
-                    0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-            except AttributeError:
-                table.horizontalHeader().setSectionResizeMode(
-                    0, QtWidgets.QHeaderView.Stretch)
+            view = QtWidgets.QAbstractItemView
+            table.setSelectionMode(getattr(view, "SelectionMode", view).SingleSelection)
+            header = QtWidgets.QHeaderView
+            resize = getattr(header, "ResizeMode", header)
+            table.horizontalHeader().setSectionResizeMode(0, resize.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, resize.ResizeToContents)
+            table.itemChanged.connect(self._edited)
+            table.currentCellChanged.connect(self._update_controls)
             return table
 
+        def _populate(self, config: dict) -> None:
+            flags = getattr(Qt, "ItemFlag", Qt)
+            state = getattr(Qt, "CheckState", Qt)
+            for key, table in (("function_matching", self._function_list),
+                               ("basic_block_matching", self._basic_block_list)):
+                # Preserve active priority. Append the other registered steps
+                # unchecked so even algorithms omitted by a preset can be used.
+                active = config[key]
+                names = {step["name"] for step in active}
+                steps = active + [step for step in self._catalog[key]
+                                  if step["name"] not in names]
+                table.blockSignals(True)
+                table.setRowCount(len(steps))
+                for row, step in enumerate(steps):
+                    name = QtWidgets.QTableWidgetItem(step["name"])
+                    name.setFlags((name.flags() & ~flags.ItemIsEditable)
+                                  | flags.ItemIsUserCheckable)
+                    name.setCheckState(state.Checked if row < len(active)
+                                       else state.Unchecked)
+                    table.setItem(row, 0, name)
+                    weight = str(step.get("confidence", 0))
+                    table.setItem(row, 1, QtWidgets.QTableWidgetItem(weight))
+                table.setCurrentCell(0, 0)
+                table.scrollToTop()
+                table.blockSignals(False)
+            self._update_controls()
+
+        def _update_controls(self) -> None:
+            table = self._tabs.currentWidget()
+            row = table.currentRow()
+            self._up.setEnabled(row > 0)
+            self._down.setEnabled(0 <= row < table.rowCount() - 1)
+            self._description.setText({
+                "Default": "Standard matching order and confidence weights.",
+                "Experimental": "Adds callee-aware hashes, AArch64 inlining "
+                                "and code similarity.",
+                "Custom": "Your own selection, priority order and confidence weights.",
+            }[self.preset_name])
+
+        def _move(self, offset: int) -> None:
+            table = self._tabs.currentWidget()
+            row = table.currentRow()
+            target = row + offset
+            if row < 0 or not 0 <= target < table.rowCount():
+                return
+            table.blockSignals(True)
+            for col in (0, 1):
+                item = table.takeItem(row, col)
+                table.setItem(row, col, table.takeItem(target, col))
+                table.setItem(target, col, item)
+            table.setCurrentCell(target, 0)
+            table.blockSignals(False)
+            self._edited()
+
+        def _edited(self) -> None:
+            self.preset_name = "Custom"
+            self._preset.setCurrentText("Custom")
+            self._update_controls()
+
+        def _switch(self, name: str) -> None:
+            from bindiff.matching import preset_config
+
+            if name == self.preset_name:
+                return
+            if self.preset_name == "Custom":
+                # Keep a valid draft across preset changes. A broken draft
+                # must never prevent restoring defaults or replace a good one.
+                try:
+                    self.custom_config = self._changes()
+                except ValueError:
+                    pass
+            self.preset_name = name
+            self._preset.setCurrentText(name)
+            if name != "Custom":
+                self._populate(preset_config(name))
+            elif self.custom_config is not None:
+                self._populate(self.custom_config)
+            else:
+                self._update_controls()
+
         @staticmethod
-        def _selected_steps(table: QtWidgets.QTableWidget) -> List[dict]:
-            """The enabled rows, in display order, with edited confidences.
-
-            A confidence that will not parse, or falls outside 0..1, is skipped
-            rather than clamped: silently substituting a value the user did not
-            type would be worse than leaving the row as it was.
-            """
+        def _selected_steps(table: QtWidgets.QTableWidget, *, strict=False) -> List[dict]:
             steps = []
+            checked = getattr(Qt, "CheckState", Qt).Checked
             for row in range(table.rowCount()):
-                name_item = table.item(row, 0)
-                if name_item is None:
+                item = table.item(row, 0)
+                if item.checkState() != checked:
                     continue
                 try:
-                    checked = name_item.checkState() == Qt.CheckState.Checked
-                except AttributeError:
-                    checked = name_item.checkState() == Qt.Checked
-                if not checked:
+                    confidence = float(table.item(row, 1).text())
+                    if not 0 <= confidence <= 1:
+                        raise ValueError
+                except ValueError:
+                    if strict:
+                        raise ValueError(
+                            f"Enter a confidence from 0 to 1 for {item.text()}.") from None
                     continue
-
-                confidence_item = table.item(row, 1)
-                try:
-                    confidence = float(confidence_item.text())
-                except (AttributeError, TypeError, ValueError):
-                    continue
-                if not 0.0 <= confidence <= 1.0:
-                    continue
-                steps.append({"name": name_item.data(Qt.UserRole),
-                              "confidence": confidence})
+                steps.append({"name": item.text(), "confidence": confidence})
             return steps
 
+        def _changes(self) -> dict:
+            from bindiff.matching import validate_config
+
+            changes = {
+                "function_matching": self._selected_steps(
+                    self._function_list, strict=True),
+                "basic_block_matching": self._selected_steps(
+                    self._basic_block_list, strict=True),
+            }
+            validate_config(changes)
+            return changes
+
         def _apply(self) -> None:
-            functions = self._selected_steps(self._function_list)
-            basic_blocks = self._selected_steps(self._basic_block_list)
-            # The engine aborts on an empty list, so refuse before it can.
-            if not functions or not basic_blocks:
+            try:
+                changes = self._changes()
+                if self.preset_name == "Custom":
+                    self.custom_config = changes
+                self._on_apply(changes)
+            except Exception as exc:
                 QtWidgets.QMessageBox.warning(
-                    self, "BinDiff",
-                    "At least one algorithm must stay enabled on each tab.")
+                    self, "BinDiff", f"Could not save matching settings.\n{exc}")
                 return
-            self._on_apply({"function_matching": functions,
-                            "basic_block_matching": basic_blocks})
             self.accept()

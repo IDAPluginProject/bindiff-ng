@@ -1238,6 +1238,19 @@ if IDA_AVAILABLE:
 
         def _start_compare(self, title: str, primary: str, secondary: str,
                            output: str, seed: Optional[str] = None) -> None:
+            try:
+                from ida_plugin import matching_settings
+                from ida_plugin.diff_runner import worker_arguments
+
+                selection = matching_settings.load(ida_kernwin.warning)
+                arguments = worker_arguments(primary, secondary, output, seed,
+                                             matching_config=selection.config)
+            except Exception as exc:
+                if seed is not None:
+                    import shutil
+                    shutil.rmtree(Path(seed).parent, ignore_errors=True)
+                ida_kernwin.warning(f"Could not prepare matching settings:\n{exc}")
+                return
             workbench = self._the_workbench()
             workbench.show_scope("matches")
             self.session.begin_compare(title)
@@ -1245,7 +1258,7 @@ if IDA_AVAILABLE:
                 workbench.run_strip.start(title)
             self._report("comparing in a background process; the UI stays "
                          "responsive. This can take a while.")
-            self._run_diff_async(primary, secondary, output, seed=seed)
+            self._run_diff_async(arguments, output, seed=seed)
 
         def _compare_again(self, keep: Optional[str] = None) -> None:
             """Compares again against the same other side, keeping the
@@ -1425,7 +1438,7 @@ if IDA_AVAILABLE:
                 # mess, so it goes even if the diff raised.
                 shutil.rmtree(holder, ignore_errors=True)
 
-        def _run_diff_async(self, primary: str, secondary: str,
+        def _run_diff_async(self, arguments: list,
                             output: str, seed: Optional[str] = None) -> None:
             """Wires the real collaborators into DiffRun and starts it.
 
@@ -1439,7 +1452,7 @@ if IDA_AVAILABLE:
 
             from bindiff.headless import run_headless
             from ida_plugin.diff_runner import (DEFAULT_TIMEOUT_SECONDS,
-                                                DiffRun, worker_arguments)
+                                                DiffRun)
 
             cancel = threading.Event()
             # Kept so the strip's Cancel can reach this comparison.
@@ -1548,8 +1561,7 @@ if IDA_AVAILABLE:
 
             threading.Thread(
                 target=run.execute,
-                args=(worker_arguments(primary, secondary, output, seed),
-                      output, cancel),
+                args=(arguments, output, cancel),
                 daemon=True).start()
 
         # -- results --------------------------------------------------------
@@ -1572,22 +1584,27 @@ if IDA_AVAILABLE:
             self._the_workbench().show_scope("matches")
 
         def _configure(self) -> None:
-            import bindiff
-
-            from ida_plugin.panels import AlgorithmConfigDialog
-
             if not self._allowed(actions.CONFIGURE):
                 return
 
-            def apply(changes: dict) -> None:
-                bindiff.set_config(changes)
-                self._report("matching configuration updated; it applies to "
-                             "the next comparison")
-
             from bindiff.qt_shim import exec_widget
+            from ida_plugin import matching_settings
+            from ida_plugin.panels import AlgorithmConfigDialog
 
-            exec_widget(
-                AlgorithmConfigDialog(bindiff.get_config(), apply))
+            def apply(changes: dict) -> None:
+                matching_settings.save(dialog.preset_name, changes,
+                                       dialog.custom_config)
+                self._report("Matching settings saved for the next comparison.")
+
+            try:
+                selection = matching_settings.load(ida_kernwin.warning)
+                dialog = AlgorithmConfigDialog(selection.config, apply,
+                                               preset=selection.preset,
+                                               custom=selection.custom)
+            except Exception as exc:
+                ida_kernwin.warning(f"Could not open matching settings:\n{exc}")
+                return
+            exec_widget(dialog)
 
         # -- auto-save ------------------------------------------------------
 

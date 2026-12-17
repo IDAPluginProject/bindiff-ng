@@ -45,6 +45,16 @@ a plausible match into a misleading name.
 
 ## IDA workbench
 
+### Choose matching algorithms
+
+In a source checkout newer than v8.3.0, open **⚙ → Matching algorithms…**
+to choose **Default**, **Experimental** or **Custom**. Click **OK** to save
+your selection for both **Compare** and **Compare again**. The plugin keeps
+[matching settings](python/ida_plugin/README.md#matching-algorithms) in
+`<IDA user directory>/cfg/bindiff-ng-matching.json`, independently of the
+engine’s `bindiff.json`. To return to the standard order, click **Restore
+Defaults** and then **OK**.
+
 ### Review a match
 
 Compare the open database with a binary, an IDA database or a `.BinExport`.

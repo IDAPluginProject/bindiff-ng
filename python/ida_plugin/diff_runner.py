@@ -18,6 +18,7 @@ implements with ida_kernwin.execute_sync.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
@@ -244,12 +245,17 @@ def reject_reason(path) -> Optional[str]:
 
 
 def worker_arguments(primary: str, secondary: str, output: str,
-                     seed: Optional[str] = None) -> list:
+                     seed: Optional[str] = None, *,
+                     matching_config: Optional[dict] = None) -> list:
     """The command handed to the headless worker. `seed` keeps that
     file's matches fixed (bindiff.rediff)."""
     arguments = ["pipeline", str(primary), str(secondary), str(output)]
     if seed is not None:
         arguments += ["--keep", str(seed)]
+    if matching_config is not None:
+        # Freeze both lists on the UI thread. The launcher moves the snapshot
+        # to a temporary file before spawning the worker.
+        arguments += ["--matching-json", json.dumps(matching_config)]
     return arguments
 
 

@@ -24,6 +24,34 @@ that found it, what the change flags mean, and the buttons for the actions
 that apply to a single match. It is a second dock, so it can sit beside the
 table or be closed.
 
+## Matching algorithms
+
+These controls are available in the source checkout after v8.3.0. Open
+**⚙ → Matching algorithms…** on the run strip and choose a preset.
+
+- **Default** uses the engine’s built-in order and confidence weights.
+- **Experimental** adds callee-aware hashes, AArch64 inlining and code
+  similarity.
+- **Custom** recalls your last custom selection. Editing either preset
+  switches to Custom automatically.
+
+The **Functions** and **Basic blocks** tabs include disabled algorithms.
+Check the steps you want, keeping at least one enabled on each tab. Use
+**Move up** and **Move down** to change priority. Double-click a confidence
+to set a weight between 0 and 1.
+
+Click **OK** to save. **Compare** and **Compare again** both pass the
+selected lists, order and weights to a new worker. A comparison already
+running keeps its original settings. **Cancel** discards edits. To switch
+back to the built-in order, click **Restore Defaults** and then **OK**.
+You can still select **Custom** to return to your saved edits.
+
+Until you first save, the plugin inherits the engine’s effective matching
+settings, including any overrides in `bindiff.json`. After saving, IDA reads
+its matching settings from `<IDA user directory>/cfg/bindiff-ng-matching.json`
+across sessions. Changing the plugin settings leaves the engine’s
+`bindiff.json` and CLI preferences alone.
+
 ## Lenses
 
 The Matches table is used for three different jobs, so it has three saved
