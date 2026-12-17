@@ -31,8 +31,8 @@ a plausible match into a misleading name.
 
 ## Get started
 
-- **For the workbench shown here**, install `bindiff-plugin-v8.2.0.zip` from
-  [v8.2.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.2.0)
+- **For the workbench shown here**, install `bindiff-plugin-v8.2.1.zip` from
+  [v8.2.1](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.2.1)
   with IDA's plugin manager or [build from source](#build-from-source).
   The release also provides CPython 3.10+ wheels for standalone use and
   platform-specific BinExport plugins.
