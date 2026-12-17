@@ -298,8 +298,11 @@ void Diff(MatchingContext* absl_nonnull context,
                             fixed_point.GetSecondary()->GetCallGraphVertex(),
                             &secondary_parents);
         if (!primary_parents.empty() && !secondary_parents.empty()) {
+          // The matched functions are callees here. Supplying them as
+          // callers would let call-position steps (including recursive
+          // tie breakers) look up calls in the wrong direction.
           more_fixed_points_discovered |= step->FindFixedPoints(
-              fixed_point.GetPrimary(), fixed_point.GetSecondary(),
+              /*primary_parent=*/nullptr, /*secondary_parent=*/nullptr,
               primary_parents, secondary_parents, *context, matching_steps,
               basic_block_steps);
         }

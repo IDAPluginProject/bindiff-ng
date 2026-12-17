@@ -450,6 +450,18 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
         "TEST_SRCDIR=${BINDIFF_BINARY_DIR}/src_include/third_party/zynamics"
   )
 
+  # Hash table iteration can remain stable within a process. Exercise the CLI
+  # in fresh processes and compare the actual pairs, including unlabelled ones.
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    foreach(fixture insider libssl)
+      add_test(NAME RepeatableMatches.${fixture}
+        COMMAND "${Python3_EXECUTABLE}" -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/scripts/check_repeatable_matches.py"
+          "$<TARGET_FILE:bindiff>" "${fixture}")
+    endforeach()
+  endif()
+
   if(BINDIFF_BUILD_BENCHMARK)
     # Needs to be run from the build dir in order to find the fixtures:
     #   cd src_include/third_party/zynamics; ../../../differ_benchmark

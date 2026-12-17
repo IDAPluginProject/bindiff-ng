@@ -42,6 +42,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_call_sequence.h"
 #include "third_party/zynamics/bindiff/reader.h"
 #include "third_party/zynamics/bindiff/statistics.h"
 #include "third_party/zynamics/bindiff/test_util.h"
@@ -190,6 +191,62 @@ class DiffProgressTest : public ::testing::Test {
   std::string secondary_path_;
   int last_flags_seen_ = 0;
 };
+
+// In insider_gcc, _cmd_logstart calls _StartLog, which has one callee.
+// Compare the file with itself so neither call position is ambiguous.
+class CallSequenceTest
+    : public ::testing::TestWithParam<MatchingStepCallSequence::Accuracy> {
+ protected:
+  static constexpr Address kCaller = 0x401b3c;
+  static constexpr Address kSeed = 0x402fcc;
+  static constexpr Address kCallee = 0x405f60;
+
+  void SetUp() override {
+    const auto path =
+        GetTestSourcePath("bindiff/fixtures/insider/insider_gcc.BinExport");
+    ASSERT_THAT(Read(path, &left, &first, nullptr, &cache), IsOk());
+    ASSERT_THAT(Read(path, &right, &second, nullptr, &cache), IsOk());
+    ASSERT_TRUE(context
+                    .AddFixedPoint(left.GetFlowGraph(kSeed),
+                                   right.GetFlowGraph(kSeed),
+                                   MatchingStep::kFunctionManualName)
+                    .second);
+  }
+
+  Instruction::Cache cache;
+  CallGraph left, right;
+  FlowGraphs first, second;
+  ScopedCleanup cleanup{&first, &second, &cache};
+  FixedPoints pairs;
+  MatchingContext context{left, right, first, second, pairs};
+  MatchingStepCallSequence step{GetParam()};
+};
+
+TEST_P(CallSequenceTest, DoesNotInferCallerFromCallee) {
+  Diff(&context, {&step}, GetDefaultMatchingStepsBasicBlock());
+  EXPECT_EQ(context.FixedPointByPrimary(kCaller), nullptr);
+}
+
+TEST_P(CallSequenceTest, MatchesCalleeFromCaller) {
+  Diff(&context, {&step}, GetDefaultMatchingStepsBasicBlock());
+  const auto* match = context.FixedPointByPrimary(kCallee);
+  ASSERT_NE(match, nullptr);
+  EXPECT_EQ(match->GetSecondary()->GetEntryPointAddress(), kCallee);
+}
+
+TEST_P(CallSequenceTest, MissingCallPositionsAreNotEvidence) {
+  FlowGraphs a{left.GetFlowGraph(kCaller)}, b{right.GetFlowGraph(kCaller)};
+  MatchingSteps steps{&step};
+  EXPECT_FALSE(step.FindFixedPoints(
+      left.GetFlowGraph(kSeed), right.GetFlowGraph(kSeed), a, b, context, steps,
+      GetDefaultMatchingStepsBasicBlock()));
+  EXPECT_EQ(context.FixedPointByPrimary(kCaller), nullptr);
+}
+
+INSTANTIATE_TEST_SUITE_P(AllModes, CallSequenceTest,
+                         ::testing::Values(MatchingStepCallSequence::EXACT,
+                                           MatchingStepCallSequence::TOPOLOGY,
+                                           MatchingStepCallSequence::SEQUENCE));
 
 TEST_F(DiffProgressTest, ReportsEveryStepInOrder) {
   std::vector<DiffProgress> seen;

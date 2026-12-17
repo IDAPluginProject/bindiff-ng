@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -31,6 +32,70 @@
 
 namespace security::bindiff {
 namespace {
+
+// One instruction per offset. The register name can change between builds,
+// but repeated reads of the same field should leave the same evidence.
+uint16_t ReadOffset(const char* reg, const std::vector<uint64_t>& offsets,
+                    bool relocated = false) {
+  using Expr = BinExport2::Expression;
+  BinExport2 proto;
+  proto.add_mnemonic()->set_name("mov");
+  proto.mutable_call_graph()->add_vertex()->set_address(0x1000);
+  auto* graph = proto.add_flow_graph();
+  graph->set_entry_basic_block_index(0);
+  graph->add_basic_block_index(0);
+  auto* range = proto.add_basic_block()->add_instruction_index();
+  range->set_begin_index(0);
+  range->set_end_index(offsets.size());
+  proto.add_expression()->set_type(Expr::DEREFERENCE);
+  auto* plus = proto.add_expression();
+  plus->set_type(Expr::OPERATOR);
+  plus->set_symbol("+");
+  plus->set_parent_index(0);
+  auto* base = proto.add_expression();
+  base->set_type(Expr::REGISTER);
+  base->set_symbol(reg);
+  base->set_parent_index(1);
+  for (uint64_t value : offsets) {
+    auto* number = proto.add_expression();
+    number->set_immediate(value);
+    number->set_is_relocation(relocated);
+    number->set_parent_index(1);
+    auto* operand = proto.add_operand();
+    for (int index : {0, 1, 2, proto.expression_size() - 1}) {
+      operand->add_expression_index(index);
+    }
+    auto* instruction = proto.add_instruction();
+    instruction->set_address(0x1000 + proto.instruction_size() - 1);
+    instruction->set_raw_bytes("\x90");
+    instruction->set_mnemonic_index(0);
+    instruction->add_operand_index(proto.operand_size() - 1);
+  }
+  CallGraph calls;
+  EXPECT_TRUE(calls.Read(proto, "offset.BinExport").ok());
+  Instruction::Cache cache;
+  auto loaded = FlowGraph::FromProto(proto, *graph, calls, cache);
+  EXPECT_TRUE(loaded.ok()) << loaded.status();
+  return loaded.ok() ? (*loaded)->GetRepeatedOffset() : 0;
+}
+
+TEST(RepeatedOffsetTest, IgnoresRegisterAllocation) {
+  EXPECT_EQ(ReadOffset("ebx", {48, 48}), 48);
+  EXPECT_EQ(ReadOffset("esi", {48, 48, 48}), 48);
+}
+
+TEST(RepeatedOffsetTest, RequiresUnambiguousRepetition) {
+  EXPECT_EQ(ReadOffset("ebx", {48}), 0);
+  EXPECT_EQ(ReadOffset("ebx", {48, 48, 64}), 0);
+  EXPECT_EQ(ReadOffset("ebx", {64, 48, 48}), 0);
+}
+
+TEST(RepeatedOffsetTest, IgnoresStackSlotsAndAddresses) {
+  EXPECT_EQ(ReadOffset("ESP", {48, 48}), 0);
+  EXPECT_EQ(ReadOffset("rbp", {48, 48}), 0);
+  EXPECT_EQ(ReadOffset("ebx", {48, 48}, true), 0);
+  EXPECT_EQ(ReadOffset("ebx", {0x10030, 0x10030}), 0);
+}
 
 class FlowGraphLimitsTest : public ::testing::Test {
  protected:

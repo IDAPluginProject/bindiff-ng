@@ -35,6 +35,7 @@
 #include "third_party/absl/status/status.h"
 #include "third_party/absl/status/status_macros.h"
 #include "third_party/absl/status/statusor.h"
+#include "third_party/absl/strings/match.h"
 #include "third_party/absl/strings/str_cat.h"
 #include "third_party/zynamics/bindiff/call_graph.h"
 #include "third_party/zynamics/bindiff/comment.h"
@@ -63,6 +64,49 @@ enum {
   kMaxFunctionEdges = 5000,
   kMaxFunctionInstructions = 10000
 };
+
+// Keep only simple [register + constant] operands. A stack slot, relocated
+// address or compound index is poor evidence of a shared object layout.
+uint16_t MemoryOffset(const BinExport2& proto, int operand_index) {
+  using Expr = BinExport2::Expression;
+  if (operand_index < 0 || operand_index >= proto.operand_size()) {
+    return 0;
+  }
+  const auto& ids = proto.operand(operand_index).expression_index();
+  const int start = ids.size() - 4;
+  if (start < 0) {
+    return 0;
+  }
+  for (int i = start; i < ids.size(); ++i) {
+    if (ids[i] < 0 || ids[i] >= proto.expression_size()) {
+      return 0;
+    }
+  }
+  const auto& deref = proto.expression(ids[start]);
+  const auto& plus = proto.expression(ids[start + 1]);
+  const auto& base = proto.expression(ids[start + 2]);
+  const auto& offset = proto.expression(ids[start + 3]);
+  if (deref.type() != Expr::DEREFERENCE || plus.type() != Expr::OPERATOR ||
+      plus.symbol() != "+" || !plus.has_parent_index() ||
+      plus.parent_index() != ids[start] || base.type() != Expr::REGISTER ||
+      !base.has_parent_index() || base.parent_index() != ids[start + 1] ||
+      offset.type() != Expr::IMMEDIATE_INT || !offset.has_parent_index() ||
+      offset.parent_index() != ids[start + 1] || offset.is_relocation() ||
+      !offset.symbol().empty() ||
+      offset.immediate() > std::numeric_limits<uint16_t>::max()) {
+    return 0;
+  }
+  const auto& reg = base.symbol();
+  if (reg.empty() || absl::EqualsIgnoreCase(reg, "esp") ||
+      absl::EqualsIgnoreCase(reg, "ebp") ||
+      absl::EqualsIgnoreCase(reg, "rsp") ||
+      absl::EqualsIgnoreCase(reg, "rbp") ||
+      absl::EqualsIgnoreCase(reg, "rip") || absl::EqualsIgnoreCase(reg, "sp") ||
+      absl::EqualsIgnoreCase(reg, "fp")) {
+    return 0;
+  }
+  return static_cast<uint16_t>(offset.immediate());
+}
 
 // Translates from BinExport2 protocol buffer edge type to the one used
 // internally by the Differ.
@@ -226,6 +270,9 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   //                   have them, only the IDA plugin).
   flow_graph->string_references_ = 1;
 
+  uint16_t first_offset = 0;
+  int first_offset_instruction = -1;
+  bool ambiguous_offset = false;
   Address computed_instruction_address = 0;
   int last_instruction_index = -1;
   std::string function_bytes;
@@ -314,6 +361,24 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
         flow_graph->instructions_.emplace_back(&instruction_cache,
                                                instruction_address, mnemonic,
                                                instruction_prime);
+        if (!ambiguous_offset) {
+          for (int operand : proto_instruction.operand_index()) {
+            const uint16_t offset = MemoryOffset(proto, operand);
+            if (!offset) {
+              continue;
+            }
+            if (!first_offset) {
+              first_offset = offset;
+              first_offset_instruction = instruction_index;
+            } else if (offset != first_offset) {
+              ambiguous_offset = true;
+              flow_graph->repeated_offset_ = 0;
+              break;
+            } else if (instruction_index != first_offset_instruction) {
+              flow_graph->repeated_offset_ = offset;
+            }
+          }
+        }
         basic_block_bytes += proto_instruction.raw_bytes();
 
         if (proto_instruction.call_target_size() > 0 &&
@@ -690,18 +755,11 @@ FlowGraph::Vertex FlowGraph::GetVertex(Address address) const {
 }
 
 FlowGraph::Level FlowGraph::GetLevelForCallAddress(Address address) const {
-  Level min_level(std::numeric_limits<Level::first_type>::max(),
-                  std::numeric_limits<Level::second_type>::max());
+  Level min_level = kMissingCallLevel;
 
   AddressToLevelMap::const_iterator it = std::lower_bound(
       level_for_call_.begin(), level_for_call_.end(),
       std::make_pair(address, Level(0, 0)), &SortByAddressLevel);
-  // TODO(cblichmann): Investigate this. The assert fails for the libssl
-  //                   fixture. This implies that the call graph and flow graphs
-  //                   somehow disagree, i.e. there is a child of this flow
-  //                   graph node in the call graph but we cannot find the
-  //                   corresponding call in the flow graph's instructions.
-  // assert(i != level_for_call_.end());
   for (; it != level_for_call_.end() && it->first == address; ++it) {
     if (it->second.first <= min_level.first ||
         (it->second.first == min_level.first &&

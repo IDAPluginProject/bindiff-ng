@@ -153,7 +153,12 @@ class FlowGraph {
   // within the same basic block are ordered by code flow through the block.
   void CalculateCallLevels();
 
-  // Return the level for the call at "address".
+  // A call graph edge may have no corresponding instruction in the export.
+  static constexpr Level kMissingCallLevel{
+      std::numeric_limits<Level::first_type>::max(),
+      std::numeric_limits<Level::second_type>::max()};
+
+  // Returns kMissingCallLevel if no call to address was recorded.
   // This is logarithmic in the number of calls in the function plus linear in
   // the number of calls at the same level.
   Level GetLevelForCallAddress(Address address) const;
@@ -216,6 +221,9 @@ class FlowGraph {
   uint8_t GetFlags(const Edge& edge) const;
   void SetFlags(const Edge& edge, uint8_t flags);
 
+  // A single repeated register-relative displacement, or zero if ambiguous.
+  uint16_t GetRepeatedOffset() const { return repeated_offset_; }
+
   // Get the string reference hash for a vertex or the whole function.
   uint32_t GetStringReferences(Vertex vertex) const;
   uint32_t GetStringReferences() const;
@@ -258,6 +266,7 @@ class FlowGraph {
   uint32_t string_references_ = 1;
   Instructions instructions_;
   CallTargets call_targets_;
+  uint16_t repeated_offset_ = 0;
   uint16_t num_loops_ = 0;
 };
 

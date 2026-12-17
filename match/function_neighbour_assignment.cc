@@ -127,10 +127,47 @@ std::vector<Component> ConnectedComponents(
   std::vector<Component> components;
   for (auto& [unused_root, component] : by_root) {
     if (!component.rows.empty() && !component.columns.empty()) {
+      // The assignment solver breaks equal-weight ties by matrix order.
+      // Indices follow entry addresses on both sides, but the hash tables
+      // above can enumerate them differently in each process.
+      std::sort(component.rows.begin(), component.rows.end());
+      std::sort(component.columns.begin(), component.columns.end());
       components.push_back(std::move(component));
     }
   }
   return components;
+}
+
+// Use offsets only when every permutation has the same score and the
+// offsets give a complete one-to-one mapping. Otherwise preserve the normal
+// assignment, including its deterministic address order for unresolved ties.
+std::vector<int> BreakOffsetTie(const Component& component,
+                                const std::vector<double>& weights,
+                                const std::vector<FlowGraph*>& left,
+                                const std::vector<FlowGraph*>& right) {
+  if (component.rows.size() < 2 ||
+      component.rows.size() != component.columns.size() ||
+      !std::all_of(weights.begin(), weights.end(),
+                   [&](double w) { return w == weights.front(); })) {
+    return {};
+  }
+  std::map<uint16_t, int> columns;
+  for (int col = 0; col < static_cast<int>(component.columns.size()); ++col) {
+    const auto offset = right[component.columns[col]]->GetRepeatedOffset();
+    if (!offset || !columns.emplace(offset, col).second) {
+      return {};
+    }
+  }
+  std::vector<int> assignment;
+  for (int row : component.rows) {
+    auto found = columns.find(left[row]->GetRepeatedOffset());
+    if (found == columns.end()) {
+      return {};
+    }
+    assignment.push_back(found->second);
+    columns.erase(found);
+  }
+  return assignment;
 }
 
 }  // namespace
@@ -344,11 +381,7 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
     } else {
       std::vector<double> weights(
           component.rows.size() * component.columns.size(), 0.0);
-      // Sorted and searched rather than hashed, for the same duplicate-symbol
-      // reason as above, and because a component is capped at
-      // kMaxComponentSize entries.
-      std::vector<int> ordered_columns = component.columns;
-      std::sort(ordered_columns.begin(), ordered_columns.end());
+      const auto& ordered_columns = component.columns;
       for (int i = 0; i < static_cast<int>(component.rows.size()); ++i) {
         for (const auto& [column, weight] : agreements[component.rows[i]]) {
           const auto found = std::lower_bound(ordered_columns.begin(),
@@ -360,9 +393,12 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
                   + (found - ordered_columns.begin())] = weight;
         }
       }
-      const std::vector<int> assignment =
-          SolveAssignment(weights, static_cast<int>(component.rows.size()),
-                          static_cast<int>(component.columns.size()));
+      auto assignment = BreakOffsetTie(component, weights, left, right);
+      if (assignment.empty()) {
+        assignment =
+            SolveAssignment(weights, static_cast<int>(component.rows.size()),
+                            static_cast<int>(component.columns.size()));
+      }
       for (int i = 0; i < static_cast<int>(assignment.size()); ++i) {
         if (assignment[i] < 0) {
           continue;

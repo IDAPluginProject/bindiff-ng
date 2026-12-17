@@ -60,6 +60,11 @@ void MatchingStepCallSequence::GetUnmatchedFlowGraphsByCallLevel(
       if (IsValidCandidate(graph)) {
         const FlowGraph::Level level =
             parent->GetLevelForCallAddress(graph->GetEntryPointAddress());
+        // Missing positions must not compare equal or acquire a sequence
+        // number just because the candidates are sorted by address.
+        if (level == FlowGraph::kMissingCallLevel) {
+          continue;
+        }
         FlowGraphIntMap::key_type index = 0;
         if (accuracy == MatchingStepCallSequence::EXACT) {
           index = (level.first << 16) + level.second;
