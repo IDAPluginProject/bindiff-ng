@@ -114,3 +114,48 @@ def test_enable_inactive_row_and_reorder_without_losing_weights(ui):
         *ui.defaults["function_matching"],
         {"name": table.item(row, 0).text(), "confidence": 0.8125},
     ]
+
+
+def visible_rows(table):
+    return [i for i in range(table.rowCount()) if not table.isRowHidden(i)]
+
+
+def test_search_filters_both_tabs_without_changing_priority(ui):
+    applied = []
+    dialog = ui.dialog(ui.defaults, applied.append)
+    functions, blocks = dialog._function_list, dialog._basic_block_list
+    before = dialog._changes()
+    dialog._search.setText("  HASH   Callees ")
+    assert len(visible_rows(functions)) == 2
+    assert not visible_rows(blocks)
+    assert not dialog._up.isEnabled() and not dialog._down.isEnabled()
+    dialog._tabs.setCurrentIndex(1)
+    assert dialog._empty.isVisibleTo(dialog)
+    dialog._search.setText("hash")
+    assert len(visible_rows(blocks)) == 1
+    assert not dialog._empty.isVisibleTo(dialog)
+    dialog._search.clear()
+    assert len(visible_rows(blocks)) == blocks.rowCount()
+    assert dialog.preset_name == "Default"
+    dialog._search.setText("no results")
+    dialog._apply()
+    assert applied == [before]
+
+
+def test_status_filter_tracks_presets_and_edits(ui):
+    applied = []
+    dialog = ui.dialog(ui.defaults, applied.append)
+    table = dialog._function_list
+    dialog._search.setText("similarity")
+    dialog._status.setCurrentText("Disabled")
+    row, = visible_rows(table)
+    dialog._preset.setCurrentText("Experimental")
+    assert not visible_rows(table)
+    dialog._status.setCurrentText("Enabled")
+    row, = visible_rows(table)
+    assert table.item(row, 0).text() == "function: code similarity"
+    table.item(row, 0).setCheckState(ui.qt.CheckState.Unchecked)
+    assert not visible_rows(table)
+    dialog._apply()
+    assert len(applied[0]["function_matching"]) == 21
+    assert applied[0]["basic_block_matching"] == ui.defaults["basic_block_matching"]

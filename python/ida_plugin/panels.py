@@ -881,6 +881,18 @@ if IDA_AVAILABLE:
             header.addWidget(self._preset)
             header.addWidget(self._description, 1)
 
+            self._search = QtWidgets.QLineEdit()
+            self._search.setPlaceholderText("Search algorithms in both tabs…")
+            self._search.setClearButtonEnabled(True)
+            self._search.setAccessibleName("Search algorithms")
+            self._status = QtWidgets.QComboBox()
+            self._status.addItems(["All", "Enabled", "Disabled"])
+            self._status.setAccessibleName("Filter by algorithm status")
+            filters = QtWidgets.QHBoxLayout()
+            filters.addWidget(self._search, 1)
+            filters.addWidget(self._status)
+            self._empty = QtWidgets.QLabel("No matching algorithms on this tab.")
+
             self._tabs = QtWidgets.QTabWidget()
             self._function_list = self._build_list()
             self._basic_block_list = self._build_list()
@@ -896,6 +908,8 @@ if IDA_AVAILABLE:
             self._up.clicked.connect(lambda: self._move(-1))
             self._down.clicked.connect(lambda: self._move(1))
             self._tabs.currentChanged.connect(self._update_controls)
+            self._search.textChanged.connect(self._filter_rows)
+            self._status.currentTextChanged.connect(self._filter_rows)
             note = QtWidgets.QLabel(
                 "Checked rows run in order. Double-click a confidence to edit "
                 "its weight (0–1). Changes apply to the next comparison.")
@@ -912,10 +926,20 @@ if IDA_AVAILABLE:
 
             layout = QtWidgets.QVBoxLayout(self)
             layout.addLayout(header)
+            layout.addLayout(filters)
             layout.addWidget(self._tabs, 1)
+            layout.addWidget(self._empty)
             layout.addLayout(actions)
             layout.addWidget(buttons)
             self._populate(config)
+            self._search.setFocus()
+
+        def keyPressEvent(self, event) -> None:
+            keys = getattr(Qt, "Key", Qt)
+            if self._search.hasFocus() and event.key() in (keys.Key_Return, keys.Key_Enter):
+                self._tabs.currentWidget().setFocus()
+                return
+            super().keyPressEvent(event)
 
         def _build_list(self) -> QtWidgets.QTableWidget:
             table = QtWidgets.QTableWidget(0, 2)
@@ -956,13 +980,39 @@ if IDA_AVAILABLE:
                 table.setCurrentCell(0, 0)
                 table.scrollToTop()
                 table.blockSignals(False)
+            self._filter_rows()
+
+        def _filter_rows(self) -> None:
+            # Hide rows in place. Saving still walks every row in priority order.
+            words = self._search.text().casefold().split()
+            status = self._status.currentText()
+            checked = getattr(Qt, "CheckState", Qt).Checked
+            for index, label in enumerate(("Functions", "Basic blocks")):
+                table = self._tabs.widget(index)
+                visible = []
+                for row in range(table.rowCount()):
+                    item = table.item(row, 0)
+                    name = item.text().casefold()
+                    state = "Enabled" if item.checkState() == checked else "Disabled"
+                    show = (status == "All" or state == status) and all(
+                        word in name for word in words)
+                    table.setRowHidden(row, not show)
+                    if show:
+                        visible.append(row)
+                if table.currentRow() not in visible:
+                    table.setCurrentCell(visible[0] if visible else -1, 0)
+                self._tabs.setTabText(index, f"{label} ({len(visible)})")
             self._update_controls()
 
         def _update_controls(self) -> None:
             table = self._tabs.currentWidget()
             row = table.currentRow()
-            self._up.setEnabled(row > 0)
-            self._down.setEnabled(0 <= row < table.rowCount() - 1)
+            filtered = bool(self._search.text().strip()) or self._status.currentIndex() != 0
+            self._empty.setVisible(row < 0)
+            for button in (self._up, self._down):
+                button.setToolTip("Clear filters to reorder algorithms." if filtered else "")
+            self._up.setEnabled(not filtered and row > 0)
+            self._down.setEnabled(not filtered and 0 <= row < table.rowCount() - 1)
             self._description.setText({
                 "Default": "Standard matching order and confidence weights.",
                 "Experimental": "Adds callee-aware hashes, AArch64 inlining "
@@ -988,7 +1038,7 @@ if IDA_AVAILABLE:
         def _edited(self) -> None:
             self.preset_name = "Custom"
             self._preset.setCurrentText("Custom")
-            self._update_controls()
+            self._filter_rows()
 
         def _switch(self, name: str) -> None:
             from bindiff.matching import preset_config

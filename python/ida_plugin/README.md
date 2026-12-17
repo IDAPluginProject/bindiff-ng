@@ -35,6 +35,11 @@ These controls are available in the source checkout after v8.3.0. Open
 - **Custom** recalls your last custom selection. Editing either preset
   switches to Custom automatically.
 
+Search both tabs by typing words in any order. For example, `callees hash`
+finds both callee-aware hash steps. Choose **Enabled** or **Disabled** to
+narrow the results. Each tab shows its match count. Filtering preserves
+hidden settings. Clear the search and choose **All** to reorder steps.
+
 The **Functions** and **Basic blocks** tabs include disabled algorithms.
 Check the steps you want, keeping at least one enabled on each tab. Use
 **Move up** and **Move down** to change priority. Double-click a confidence
