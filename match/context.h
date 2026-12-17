@@ -22,6 +22,7 @@
 
 #include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/base/nullability.h"
+#include "third_party/absl/strings/string_view.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
@@ -53,6 +54,8 @@ class MatchingContext {
     kFlowGraphMdIndexSecondary,
     kCallGraphMdIndexPrimary,
     kCallGraphMdIndexSecondary,
+    kProximityMdIndexPrimary,
+    kProximityMdIndexSecondary,
     kEdgeProperies,
     kMaxFeature
   };
@@ -73,6 +76,22 @@ class MatchingContext {
   // New fixed points discovered since the last matching step.
   FixedPointRefs new_fixed_points_;
 
+  // Whether steps pair functions they cannot tell apart, see
+  // FindFixedPointsInGroups().
+  bool pair_ties_ = true;
+
+  // Adds a match. Returns false in the second element if either function is
+  // matched already, and for a match that gives a function away while
+  // something better is still to be had on the other side:
+  // - the two differ in their real names, and an unmatched function with the
+  //   name of one of them exists on the other side, or else
+  // - the two differ in their code, and an unmatched function with the code of
+  //   one of them exists on the other side. Code is the instructions of the
+  //   function, and the same with its small callees put back in place: two
+  //   functions that only call outlined code have the same instructions of
+  //   their own whatever they do.
+  // Two functions with the same real name can always be matched, as can a
+  // match made by hand.
   std::pair<FixedPoints::iterator, bool> AddFixedPoint(
       FlowGraph* primary, FlowGraph* secondary, const std::string& step_name);
 
@@ -133,6 +152,25 @@ class MatchingContext {
   }
 
  private:
+  // The number of unmatched functions per code and per real name, for the
+  // primary and the secondary side. For the code, only functions with a
+  // position independent hash that the hash steps can match are counted.
+  using Counts = absl::flat_hash_map<uint64_t, uint32_t>;
+  static bool SameCodeKey(const FlowGraph& flow_graph, uint64_t* key);
+  static bool NameKey(const FlowGraph& flow_graph, absl::string_view* key);
+  void CountUnmatched();
+
+  bool unmatched_counted_ = false;
+  bool names_decide_ = false;
+  bool code_decides_ = false;
+  bool code_in_place_decides_ = false;
+  Counts unmatched_same_code_primary_;
+  Counts unmatched_same_code_secondary_;
+  // By FlowGraph::GetHashWithInlinedCallees().
+  Counts unmatched_code_in_place_primary_;
+  Counts unmatched_code_in_place_secondary_;
+  absl::flat_hash_map<absl::string_view, uint32_t> unmatched_name_primary_;
+  absl::flat_hash_map<absl::string_view, uint32_t> unmatched_name_secondary_;
   using FixedPointByAddress = absl::flat_hash_map<Address, FixedPoint*>;
   using FeaturesDestructor = void (*)(void*);
 

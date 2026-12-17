@@ -15,11 +15,13 @@
 #ifndef FLOW_GRAPH_H_
 #define FLOW_GRAPH_H_
 
+#include <array>
 #include <boost/graph/compressed_sparse_row_graph.hpp>  // NOLINT
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -224,7 +226,9 @@ class FlowGraph {
   // A single repeated register-relative displacement, or zero if ambiguous.
   uint16_t GetRepeatedOffset() const { return repeated_offset_; }
 
-  // Get the string reference hash for a vertex or the whole function.
+  // Get the string reference hash for a vertex or the whole function: what
+  // the strings add up to that its instructions refer to, each string counted
+  // once. For the function, 1 if it refers to no strings.
   uint32_t GetStringReferences(Vertex vertex) const;
   uint32_t GetStringReferences() const;
 
@@ -233,10 +237,88 @@ class FlowGraph {
   uint64_t GetPrime(Vertex vertex) const;
   uint64_t GetPrime() const;
 
-  // Return the string reference hash for a basic block or the whole
-  // function.
+  // Return the hash of the instruction bytes of a basic block or of the whole
+  // function. Where the architecture allows it the bytes are made position
+  // independent first, see PositionIndependentEncoder.
   uint32_t GetHash(Vertex vertex) const;
-  uint32_t GetHash() const;
+  uint64_t GetHash() const;
+
+  // True if GetHash() does not depend on where the function was placed.
+  bool HasPositionIndependentHash() const { return position_independent_; }
+
+  // Like GetHash(), but also covers which functions this one calls or branches
+  // to, down to kCalleeHashDepth levels. A callee with a real name counts as
+  // its name, any other callee as its own hash.
+  static constexpr int kCalleeHashDepth = 3;
+  uint64_t GetHashWithCallees() const {
+    return GetHashWithCallees(kCalleeHashDepth);
+  }
+
+  // Like GetHash(), but with every small callee that is a single run of
+  // instructions put in the place of the call to it, and likewise for those
+  // callees. An outliner moves such runs of instructions into functions of
+  // their own, and picks them anew for every build, so the same function
+  // calls other fragments from one build to the next, or has the instructions
+  // in place. With the fragments back in place it is the same bytes again.
+  // Only available with a position independent hash, GetHash() otherwise.
+  uint64_t GetHashWithInlinedCallees() const;
+
+  // Whether a call to this function can be replaced by its instructions, as
+  // GetHashWithInlinedCallees() does: a single run of a few instructions.
+  bool IsInlineCandidate() const;
+
+  // Another function that this one calls or branches to.
+  struct FunctionReference {
+    Address target;
+    // Whether GetHashWithInlinedCallees() has the instructions of the target
+    // in the place of every call and branch to it, given that the target is
+    // small enough and that HasAllSmallCalleesInPlace(). It never does for a
+    // conditional branch.
+    bool in_place;
+  };
+  std::vector<FunctionReference> GetFunctionReferences() const;
+
+  // False if GetHashWithInlinedCallees() left a small callee where it is
+  // because there were too many of them.
+  bool HasAllSmallCalleesInPlace() const;
+
+  // What a single instruction of this function calls or jumps to outside of
+  // it, in the order of those instructions: where in the function's bytes
+  // the instruction is, and the function it ends up in, null if that is none
+  // of the binary. Only available with a position independent hash.
+  struct TransferTarget {
+    uint32_t offset;
+    const FlowGraph* target;
+  };
+  std::vector<TransferTarget> GetTransferTargets() const;
+
+  // The words of the bytes that GetHashWithInlinedCallees() is the hash of,
+  // sorted, for telling how much two functions have in common. Empty without
+  // a position independent hash.
+  std::vector<uint32_t> GetInlinedWords() const;
+
+  // Possible source sites when all residuals in the complete normalized
+  // streams are unsigned load displacements or the immediates of ADDs that
+  // form an address. Not a verdict of equality.
+  struct LoadSite {
+    int side;
+    uint32_t difference;
+    Address address;
+    uint32_t word;
+    Address target;
+  };
+  // With `include_untraced`, a load whose base this graph cannot follow to
+  // its definition is listed with target zero: the base may be set in another
+  // function, or behind a call. Two definitions that disagree list nothing.
+  std::vector<LoadSite> GetDifferingLoadSites(
+      const FlowGraph& other, bool include_untraced = false) const;
+
+  // Like GetHash(), but also covers the callees as far as they are known at
+  // this point of the matching: by its name if a callee has a real one, by the
+  // function it has been matched with if it has been matched, and by its own
+  // hash otherwise. The value is the same for a function and its counterpart
+  // in the other binary only while both see the same matches.
+  uint64_t GetHashWithMatchedCallees() const;
 
   // O(1) The function accesses a call graph vertex in order to retrieve the
   // name.
@@ -244,6 +326,9 @@ class FlowGraph {
   const std::string& GetDemangledName() const;
   // Returns the demangled name if available, raw name otherwise.
   const std::string& GetGoodName() const;
+  // What the function is matched by if it has a real name, see
+  // CallGraph::GetNameKey().
+  const std::string& GetNameKey() const;
 
  protected:
   using AddressToLevelMap = std::vector<std::pair<Address, Level>>;
@@ -252,6 +337,65 @@ class FlowGraph {
 
   void Init();
   void MarkLoops();
+  uint64_t GetHashWithCallees(int depth) const;
+  Address RawAddress(size_t offset) const;
+  bool IsTransparentOutlinedLeaf() const;
+  // `conflict` is set when two definitions reach the load with different
+  // targets, which is evidence against any single target.
+  std::optional<Address> LoadTarget(size_t offset, uint32_t word,
+                                    bool* conflict = nullptr) const;
+
+  // Where a basic block starts in a sequence of instruction bytes, and which
+  // registers hold a page address there.
+  struct BlockStart {
+    uint32_t offset;
+    uint32_t page_registers;
+  };
+
+  // A direct call or unconditional branch to another function.
+  struct Transfer {
+    uint32_t offset;  // Of the instruction in raw_bytes_
+    bool call;
+    Address target;
+  };
+  // The actual call/branch replaced, before any adjustments to the stream.
+  struct Expansion {
+    const FlowGraph* caller;
+    const FlowGraph* callee;
+    const Transfer* site;
+    int depth;
+  };
+  struct ExpansionTrace {
+    std::vector<Expansion> expansions;
+    bool unexpanded_thunk = false;
+  };
+  std::string GetInlinedBytes(ExpansionTrace* trace = nullptr) const;
+  static bool CorrespondingJumpThunks(const Expansion& left,
+                                     const Expansion& right);
+  static bool CorrespondingExpansions(const std::vector<Expansion>& left,
+                                      const std::vector<Expansion>& right);
+  // How many more bytes may be added by putting callees in place, and
+  // whether one was left where it is because that or the depth ran out.
+  struct InlineBudget {
+    size_t bytes;
+    bool exceeded = false;
+  };
+  struct JumpThunk {
+    Address destination;
+    uint32_t reg;
+  };
+  std::optional<JumpThunk> DecodeJumpThunk() const;
+  // The function a call of this one ends up in: this function, unless it is
+  // nothing but a jump to a fixed address, as the linker puts between a
+  // branch and a target that is out of its reach (ADRP, ADD, BR).
+  const FlowGraph* ThroughJumpThunks() const;
+  // Appends the instruction bytes with small callees put in place. With
+  // `as_callee` what ends the function is left out or adjusted, so that the
+  // result can stand in for a call to this function. `block_starts`, if
+  // given, receives where in `out` the basic blocks of this function start.
+  void AppendInlined(int depth, bool as_callee, InlineBudget* budget,
+                     std::string* out, std::vector<BlockStart>* block_starts,
+                     ExpansionTrace* trace = nullptr) const;
 
   Graph graph_;
   AddressToLevelMap level_for_call_;
@@ -262,11 +406,37 @@ class FlowGraph {
   Address entry_point_address_ = 0;
   FixedPoint* fixed_point_ = nullptr;
   uint64_t prime_ = 0;
-  uint32_t byte_hash_ = 1;
+  uint64_t byte_hash_ = 1;
   uint32_t string_references_ = 1;
+  bool position_independent_ = false;
+  // True only for imported AArch64 code with whole words for every instruction.
+  bool has_complete_instruction_bytes_ = false;
+  // The original block covers exactly three consecutive words, and any
+  // exported call target belongs to its final instruction (possibly a BR).
+  bool has_jump_thunk_layout_ = false;
+  // Memoized GetHashWithCallees() per depth, valid if the bit is set.
+  mutable std::array<uint64_t, kCalleeHashDepth> callee_hashes_ = {};
+  mutable uint8_t callee_hashes_valid_ = 0;
   Instructions instructions_;
   CallTargets call_targets_;
   uint16_t repeated_offset_ = 0;
+  // Other functions this one branches to without calling them.
+  CallTargets branch_targets_;
+  // The bytes of all instructions as they are in the binary, kept for
+  // GetHashWithInlinedCallees() where the hash is position independent, and
+  // where they call or leave for another function.
+  std::string raw_bytes_;
+  // Contiguous bytes need only the entry address. Record breaks at chunks
+  // and omitted jumps to recover original instruction addresses on demand.
+  std::vector<std::pair<size_t, Address>> raw_address_breaks_;
+  // For functions of several basic blocks, where in raw_bytes_ each basic
+  // block starts and which registers hold a page address there.
+  std::vector<BlockStart> block_starts_;
+  std::vector<Transfer> transfers_;
+  mutable uint64_t inlined_hash_ = 0;
+  mutable bool inlined_hash_valid_ = false;
+  // Whether inlined_hash_ covers every small callee, see InlineBudget.
+  mutable bool inlined_complete_ = false;
   uint16_t num_loops_ = 0;
 };
 

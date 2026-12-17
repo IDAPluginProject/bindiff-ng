@@ -22,15 +22,33 @@
 #include <string>
 #include <utility>
 
+#include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/status/status.h"
+#include "third_party/absl/strings/string_view.h"
 #include "third_party/zynamics/bindiff/comment.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
 namespace security::bindiff {
 
 class FlowGraph;
+
+// Returns whether `name` is one a disassembler made up from an address, such
+// as "sub_401000", "j_sub_401000" or "def_102C455C0". Such a name says where a
+// function is, not what it is, and differs between two builds of the same
+// code. Exporters are expected to leave these out, but IDA marks some of
+// them, the default cases of switch statements for example, as chosen by the
+// user.
+bool IsAddressDerivedName(absl::string_view name);
+
+// Returns whether `name` is one that a compiler's outliner gives the functions
+// it makes, "OUTLINED_FUNCTION_12". The number is the place of the function
+// among the outlined ones of that build, or stands for its instructions where
+// a tool named it. Either way the name says nothing that the code does not,
+// and less: what such a function leaves for is not part of it.
+bool IsOutlinerName(absl::string_view name);
 
 class CallGraph {
  public:
@@ -193,6 +211,13 @@ class CallGraph {
   void SetDemangledName(Vertex vertex, std::string name);
   // Returns the demangled name if available, raw name otherwise.
   const std::string& GetGoodName(Vertex vertex) const;
+  // Returns what a function with a real name is matched by: its
+  // GetGoodName(), for a copy that of the function the copy is of. Where
+  // several functions have one name, a disassembler tells them apart with a
+  // number behind it. IDA calls the copies of `f` `f_0`, `f_1` and so on in
+  // address order, which is another order in another build. `f_1` counts as
+  // a copy of `f` only where there is a function `f`.
+  const std::string& GetNameKey(Vertex vertex) const;
 
   // Returns the name of the original input binary if known, else empty
   // std::string.
@@ -206,6 +231,27 @@ class CallGraph {
 
   // Accesses comments. The call graph stores these globally even for operands
   // because we don't want to store them multiple times for shared basic blocks.
+  // What calls of the small functions of this binary do to the registers
+  // that hold page addresses, see FlowGraph::FromProto(). Null until set.
+  const PageRegisterEffects* page_register_effects() const {
+    return page_register_effects_.get();
+  }
+  void set_page_register_effects(PageRegisterEffects effects) {
+    page_register_effects_ =
+        std::make_unique<PageRegisterEffects>(std::move(effects));
+  }
+
+  // What the strings add up to that each instruction of this binary refers
+  // to, by the index of the instruction in the export, see
+  // FlowGraph::Read(). Null until set.
+  const StringReferenceHashes* string_reference_hashes() const {
+    return string_reference_hashes_.get();
+  }
+  void set_string_reference_hashes(StringReferenceHashes hashes) {
+    string_reference_hashes_ =
+        std::make_unique<StringReferenceHashes>(std::move(hashes));
+  }
+
   CommentsByOperatorId& comments() { return comments_; }
   const CommentsByOperatorId& comments() const { return comments_; }
 
@@ -230,6 +276,11 @@ class CallGraph {
   std::string exe_filename_;
   std::string exe_hash_;
   CommentsByOperatorId comments_;
+  std::unique_ptr<PageRegisterEffects> page_register_effects_;
+  std::unique_ptr<StringReferenceHashes> string_reference_hashes_;
+  // The functions with a real name by the hash of the raw name, built when
+  // GetNameKey() first needs it.
+  mutable std::unique_ptr<absl::flat_hash_map<std::string, Vertex>> real_names_;
   std::string filename_;
 };
 

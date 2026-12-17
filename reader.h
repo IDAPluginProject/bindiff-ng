@@ -15,10 +15,11 @@
 #ifndef READER_H_
 #define READER_H_
 
+#include <map>
+#include <set>
 #include <string>
+#include <utility>
 
-#include "third_party/absl/container/btree_map.h"
-#include "third_party/absl/container/btree_set.h"
 #include "third_party/absl/status/status.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
 #include "third_party/zynamics/binexport/util/types.h"
@@ -33,7 +34,9 @@ struct FlowGraphInfo {
   int edge_count = 0;
   int instruction_count = 0;
 };
-using FlowGraphInfos = absl::btree_map<Address, FlowGraphInfo>;
+// IDA indexes these records by pointer while matches are added and removed.
+// Both containers must preserve addresses of unaffected elements.
+using FlowGraphInfos = std::map<Address, FlowGraphInfo>;
 
 struct FixedPointInfo {
   bool operator==(const FixedPointInfo& rhs) const = default;
@@ -60,7 +63,7 @@ struct FixedPointInfo {
   bool evaluate = false;
   bool comments_ported = false;
 };
-using FixedPointInfos = absl::btree_set<FixedPointInfo>;
+using FixedPointInfos = std::set<FixedPointInfo>;
 
 bool operator<(const FixedPointInfo& one, const FixedPointInfo& two);
 

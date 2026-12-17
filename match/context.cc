@@ -19,9 +19,12 @@
 #include <utility>
 
 #include "third_party/absl/log/check.h"
+#include "third_party/zynamics/bindiff/config.h"
 #include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/call_graph.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 #include "third_party/zynamics/bindiff/statistics.h"
 
 namespace security::bindiff {
@@ -69,6 +72,60 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
     // already a fixed point
     return std::make_pair(fixed_points_.end(), false);
   }
+  if (!unmatched_counted_) {
+    CountUnmatched();
+  }
+  const auto available = [](const auto& counts, const auto& key) {
+    const auto found = counts.find(key);
+    return found != counts.end() && found->second > 0;
+  };
+  absl::string_view primary_name;
+  absl::string_view secondary_name;
+  const bool has_primary_name = NameKey(*primary, &primary_name);
+  const bool has_secondary_name = NameKey(*secondary, &secondary_name);
+  const bool same_name =
+      has_primary_name && has_secondary_name && primary_name == secondary_name;
+  uint64_t primary_key = 0;
+  uint64_t secondary_key = 0;
+  const bool has_primary_key = SameCodeKey(*primary, &primary_key);
+  const bool has_secondary_key = SameCodeKey(*secondary, &secondary_key);
+  const bool same_code =
+      has_primary_key && has_secondary_key && primary_key == secondary_key;
+  const bool has_primary_in_place = code_in_place_decides_ && has_primary_key;
+  const bool has_secondary_in_place =
+      code_in_place_decides_ && has_secondary_key;
+  const uint64_t primary_in_place =
+      has_primary_in_place ? primary->GetHashWithInlinedCallees() : 0;
+  const uint64_t secondary_in_place =
+      has_secondary_in_place ? secondary->GetHashWithInlinedCallees() : 0;
+  const bool same_in_place = has_primary_in_place && has_secondary_in_place &&
+                             primary_in_place == secondary_in_place;
+  if (step_name != MatchingStep::kFunctionManualName && !same_name) {
+    if (names_decide_ &&
+        ((has_primary_name &&
+          available(unmatched_name_secondary_, primary_name)) ||
+         (has_secondary_name &&
+          available(unmatched_name_primary_, secondary_name)))) {
+      return std::make_pair(fixed_points_.end(), false);
+    }
+    // Two functions that are the same with their callees in place are the
+    // same code, however it was cut into functions.
+    if (code_decides_ && !same_code && !same_in_place &&
+        ((has_primary_key &&
+          available(unmatched_same_code_secondary_, primary_key)) ||
+         (has_secondary_key &&
+          available(unmatched_same_code_primary_, secondary_key)))) {
+      return std::make_pair(fixed_points_.end(), false);
+    }
+    if (!same_in_place &&
+        ((has_primary_in_place &&
+          available(unmatched_code_in_place_secondary_, primary_in_place)) ||
+         (has_secondary_in_place &&
+          available(unmatched_code_in_place_primary_,
+                    secondary_in_place)))) {
+      return std::make_pair(fixed_points_.end(), false);
+    }
+  }
   auto insert_position =
       fixed_points_.insert(FixedPoint(primary, secondary, step_name));
   if (!insert_position.second) {
@@ -83,7 +140,91 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
   CHECK(new_fixed_points_.insert(new_fixed_point).second);
   primary->SetFixedPoint(new_fixed_point);
   secondary->SetFixedPoint(new_fixed_point);
+  if (has_primary_key) {
+    --unmatched_same_code_primary_[primary_key];
+  }
+  if (has_secondary_key) {
+    --unmatched_same_code_secondary_[secondary_key];
+  }
+  if (has_primary_in_place) {
+    --unmatched_code_in_place_primary_[primary_in_place];
+  }
+  if (has_secondary_in_place) {
+    --unmatched_code_in_place_secondary_[secondary_in_place];
+  }
+  if (has_primary_name) {
+    --unmatched_name_primary_[primary_name];
+  }
+  if (has_secondary_name) {
+    --unmatched_name_secondary_[secondary_name];
+  }
   return insert_position;
+}
+
+bool MatchingContext::SameCodeKey(const FlowGraph& flow_graph, uint64_t* key) {
+  // Leave out what the hash steps leave out, or a function could wait forever
+  // for one that is never matched by its code.
+  if (!flow_graph.HasPositionIndependentHash() ||
+      flow_graph.GetBasicBlockCount() == 0 ||
+      (flow_graph.IsTrivial() && flow_graph.IsLibrary())) {
+    return false;
+  }
+  *key = flow_graph.GetHash();
+  return true;
+}
+
+bool MatchingContext::NameKey(const FlowGraph& flow_graph, absl::string_view* key) {
+  if (!flow_graph.HasRealName()) {
+    return false;
+  }
+  *key = flow_graph.GetNameKey();
+  return true;
+}
+
+void MatchingContext::CountUnmatched() {
+  unmatched_counted_ = true;
+  // Names and code only come first if there are steps that match by them.
+  // Someone who turned those off does not want them to decide.
+  for (const auto& step : config::Proto().function_matching()) {
+    names_decide_ |= step.name() == "function: name hash matching";
+    code_decides_ |= step.name() == "function: hash matching";
+    // The step that pairs every two functions with the same code in place,
+    // so that none waits for the other forever.
+    code_in_place_decides_ |= step.name() == "function: code similarity";
+  }
+  uint64_t key = 0;
+  for (const FlowGraph* flow_graph : primary_flow_graphs_) {
+    if (flow_graph->GetFixedPoint()) {
+      continue;
+    }
+    if (SameCodeKey(*flow_graph, &key)) {
+      ++unmatched_same_code_primary_[key];
+      if (code_in_place_decides_) {
+        ++unmatched_code_in_place_primary_[
+            flow_graph->GetHashWithInlinedCallees()];
+      }
+    }
+    absl::string_view name;
+    if (NameKey(*flow_graph, &name)) {
+      ++unmatched_name_primary_[name];
+    }
+  }
+  for (const FlowGraph* flow_graph : secondary_flow_graphs_) {
+    if (flow_graph->GetFixedPoint()) {
+      continue;
+    }
+    if (SameCodeKey(*flow_graph, &key)) {
+      ++unmatched_same_code_secondary_[key];
+      if (code_in_place_decides_) {
+        ++unmatched_code_in_place_secondary_[
+            flow_graph->GetHashWithInlinedCallees()];
+      }
+    }
+    absl::string_view name;
+    if (NameKey(*flow_graph, &name)) {
+      ++unmatched_name_secondary_[name];
+    }
+  }
 }
 
 }  // namespace security::bindiff

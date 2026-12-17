@@ -28,7 +28,9 @@
 #include "third_party/absl/log/log.h"
 #include "third_party/absl/status/status.h"
 #include "third_party/absl/strings/str_cat.h"
+#include "third_party/absl/strings/ascii.h"
 #include "third_party/absl/strings/string_view.h"
+#include "third_party/absl/strings/strip.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
 #include "third_party/zynamics/binexport/util/filesystem.h"
@@ -64,6 +66,9 @@ void CallGraph::Reset() {
   exe_filename_ = "";
   exe_hash_ = "";
   comments_.clear();
+  page_register_effects_.reset();
+  string_reference_hashes_.reset();
+  real_names_.reset();
   filename_ = "";
 }
 
@@ -94,6 +99,47 @@ void CallGraph::SetExeHash(std::string hash) {
   exe_hash_ = std::move(hash);
 }
 
+bool IsAddressDerivedName(absl::string_view name) {
+  while (absl::ConsumePrefix(&name, "j_")) {
+  }
+  static constexpr absl::string_view kPrefixes[] = {
+      "sub_", "loc_", "locret_", "def_", "jpt_", "nullsub_", "unk_", "off_"};
+  bool has_prefix = false;
+  for (const absl::string_view prefix : kPrefixes) {
+    if (absl::ConsumePrefix(&name, prefix)) {
+      has_prefix = true;
+      break;
+    }
+  }
+  if (!has_prefix) {
+    return false;
+  }
+  size_t hex_digits = 0;
+  // As IDA writes them. Lower case would also take "sub_add" for one.
+  while (hex_digits < name.size() &&
+         (absl::ascii_isdigit(name[hex_digits]) ||
+          (name[hex_digits] >= 'A' && name[hex_digits] <= 'F'))) {
+    ++hex_digits;
+  }
+  if (hex_digits == 0) {
+    return false;
+  }
+  name.remove_prefix(hex_digits);
+  // IDA numbers names that would otherwise repeat.
+  if (absl::ConsumePrefix(&name, "_")) {
+    return !name.empty() &&
+           std::all_of(name.begin(), name.end(),
+                       [](char c) { return absl::ascii_isdigit(c); });
+  }
+  return name.empty();
+}
+
+bool IsOutlinerName(absl::string_view name) {
+  while (absl::ConsumePrefix(&name, "j_")) {
+  }
+  return absl::StartsWith(name, "OUTLINED_FUNCTION_");
+}
+
 absl::Status CallGraph::Read(const BinExport2& proto,
                              const std::string& filename) {
   filename_ = filename;
@@ -121,16 +167,18 @@ absl::Status CallGraph::Read(const BinExport2& proto,
 
     temp_addresses[i] = vertex.address_;
     if (proto_vertex.has_mangled_name()) {
-      vertex.flags_ |= VERTEX_NAME;
       vertex.name_ = proto_vertex.mangled_name();
+      if (!IsAddressDerivedName(vertex.name_) &&
+          !IsOutlinerName(vertex.name_)) {
+        vertex.flags_ |= VERTEX_NAME;
+      }
     }
     if (proto_vertex.has_demangled_name()) {
       assert(proto_vertex.has_mangled_name());
-      vertex.flags_ |= VERTEX_NAME;
       vertex.flags_ |= VERTEX_DEMANGLED_NAME;
       vertex.demangled_name_ = proto_vertex.demangled_name();
     }
-    if (!(vertex.flags_ & VERTEX_NAME)) {
+    if (!(vertex.flags_ & VERTEX_NAME) && !IsOutlinerName(vertex.name_)) {
       // Provide a dummy name for display.
       vertex.name_ = FormatFunctionName(vertex.address_);
     }
@@ -334,6 +382,7 @@ const std::string& CallGraph::GetName(Vertex vertex) const {
 
 void CallGraph::SetName(Vertex vertex, std::string name) {
   graph_[vertex].name_ = std::move(name);
+  real_names_.reset();
 }
 
 const std::string& CallGraph::GetDemangledName(Vertex vertex) const {
@@ -354,6 +403,29 @@ const std::string& CallGraph::GetGoodName(Vertex vertex) const {
     return graph_[vertex].demangled_name_;
   }
   return graph_[vertex].name_;
+}
+
+const std::string& CallGraph::GetNameKey(Vertex vertex) const {
+  const std::string& name = GetName(vertex);
+  const size_t number = name.find_last_not_of("0123456789");
+  if (number != std::string::npos && number + 1 < name.size() && number > 0 &&
+      name[number] == '_') {
+    if (real_names_ == nullptr) {
+      real_names_ =
+          std::make_unique<absl::flat_hash_map<std::string, Vertex>>();
+      for (auto [it, end] = boost::vertices(graph_); it != end; ++it) {
+        if (HasRealName(*it)) {
+          real_names_->emplace(GetName(*it), *it);
+        }
+      }
+    }
+    const auto original = real_names_->find(
+        absl::string_view(name).substr(0, number));
+    if (original != real_names_->end()) {
+      return GetGoodName(original->second);
+    }
+  }
+  return GetGoodName(vertex);
 }
 
 bool CallGraph::IsCircular(const Edge& edge) const {
@@ -510,6 +582,7 @@ double CallGraph::GetProximityMdIndex(const Edge& edge) {
 }
 
 void CallGraph::DeleteVertices(Address from, Address to) {
+  real_names_.reset();
   if (boost::num_vertices(graph_) == 0 ||
       (GetAddress(0) >= from &&
        GetAddress(boost::num_vertices(graph_) - 1) <= to)) {
@@ -553,6 +626,13 @@ void CallGraph::DeleteVertices(Address from, Address to) {
   int j = 0;
   for (auto [it, end] = boost::vertices(graph_); it != end; ++it, ++j) {
     graph_[*it] = temp_vertices[j];
+  }
+
+  // Refresh cached vertex IDs after all addresses are available for lookup.
+  for (const auto& vertex : temp_vertices) {
+    if (vertex.flow_graph_) {
+      vertex.flow_graph_->SetCallGraph(this);
+    }
   }
 
   // TODO(cblichmann): Bug: comments_ contains orphans now.

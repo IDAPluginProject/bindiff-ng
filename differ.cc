@@ -22,8 +22,12 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <vector>
 
 #include "third_party/absl/base/nullability.h"
+#include "third_party/absl/container/flat_hash_map.h"
+#include "third_party/absl/container/flat_hash_set.h"
 #include "third_party/absl/log/check.h"
 #include "third_party/absl/memory/memory.h"
 #include "third_party/absl/status/status.h"
@@ -37,6 +41,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_hash.h"
 #include "third_party/zynamics/bindiff/reader.h"
 #include "third_party/zynamics/bindiff/statistics.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
@@ -236,6 +241,12 @@ void Diff(MatchingContext* absl_nonnull context,
   };
 
   bool cancelled = false;
+  MatchingStep* same_code_step = nullptr;
+  for (MatchingStep* step : call_graph_steps) {
+    if (step->name() == MatchingStepHash().name()) {
+      same_code_step = step;
+    }
+  }
 
   // The outer loop controls the rigorousness for initial matching while the
   // inner loop tries to resolve ambiguities by drilling down the matchingSteps
@@ -246,78 +257,120 @@ void Diff(MatchingContext* absl_nonnull context,
     context->new_fixed_points_.clear();
     MatchingSteps matching_steps = matching_steps_for_current_level;
     MatchingStep* step = matching_steps.front();
-    if (!keep_going(step)) {
-      cancelled = true;
-      break;
-    }
-    step->FindFixedPoints(
-        nullptr /* primary_parent */, nullptr /* secondary_parent */,
-        context->primary_flow_graphs_, context->secondary_flow_graphs_,
-        *context, matching_steps, basic_block_steps);
-    matching_steps = matching_steps_for_current_level;
-
-    bool more_fixed_points_discovered = false;
-    do {
+    absl::flat_hash_set<const FixedPoint*> processed;
+    // A step that pairs functions it cannot tell apart gets two rounds. In the
+    // first it leaves those alone, so that what follows from the matches it is
+    // sure of, by way of their callers and callees, can tell them apart.
+    for (const bool pair_ties :
+         step->resolves_ties() ? std::vector<bool>{false, true}
+                               : std::vector<bool>{true}) {
       if (!keep_going(step)) {
         cancelled = true;
         break;
       }
-      more_fixed_points_discovered = false;
+      context->pair_ties_ = pair_ties;
+      matching_steps = matching_steps_for_current_level;
+      step->FindFixedPoints(
+          nullptr /* primary_parent */, nullptr /* secondary_parent */,
+          context->primary_flow_graphs_, context->secondary_flow_graphs_,
+          *context, matching_steps, basic_block_steps);
+      matching_steps = matching_steps_for_current_level;
 
-      // Performance: We iterate over _all_ fixed points discovered so far. The
-      // idea being that parents/children that previously lead to ambiguous
-      // matches may now be unique after some of their siblings have been
-      // matched. This is expensive and we may want to iterate new fixed points
-      // only instead?
-      // Propagate down to the children of the new fixed points.
-      for (const auto& fixed_point : context->fixed_points_) {
-        matching_steps = matching_steps_for_current_level;
-        FlowGraphs primary_children, secondary_children;
-        GetUnmatchedChildren(context->primary_call_graph_,
-                             fixed_point.GetPrimary()->GetCallGraphVertex(),
-                             &primary_children);
-        GetUnmatchedChildren(context->secondary_call_graph_,
-                             fixed_point.GetSecondary()->GetCallGraphVertex(),
-                             &secondary_children);
-        if (!primary_children.empty() && !secondary_children.empty()) {
-          more_fixed_points_discovered |= step->FindFixedPoints(
-              fixed_point.GetPrimary(), fixed_point.GetSecondary(),
-              primary_children, secondary_children, *context, matching_steps,
-              basic_block_steps);
+      bool more_fixed_points_discovered = false;
+      do {
+        if (!keep_going(step)) {
+          cancelled = true;
+          break;
         }
+        more_fixed_points_discovered = false;
+
+        // Performance: We iterate over _all_ fixed points discovered so far.
+        // The idea being that parents/children that previously lead to
+        // ambiguous matches may now be unique after some of their siblings
+        // have been matched. This is expensive and we may want to iterate new
+        // fixed points only instead?
+        // Propagate down to the children of the new fixed points.
+        for (const auto& fixed_point : context->fixed_points_) {
+          matching_steps = matching_steps_for_current_level;
+          FlowGraphs primary_children, secondary_children;
+          GetUnmatchedChildren(context->primary_call_graph_,
+                               fixed_point.GetPrimary()->GetCallGraphVertex(),
+                               &primary_children);
+          GetUnmatchedChildren(context->secondary_call_graph_,
+                               fixed_point.GetSecondary()->GetCallGraphVertex(),
+                               &secondary_children);
+          if (!primary_children.empty() && !secondary_children.empty()) {
+            more_fixed_points_discovered |= step->FindFixedPoints(
+                fixed_point.GetPrimary(), fixed_point.GetSecondary(),
+                primary_children, secondary_children, *context, matching_steps,
+                basic_block_steps);
+          }
+        }
+
+        // Propagate up to the parents of the new fixed points.
+        for (const auto& fixed_point : context->fixed_points_) {
+          matching_steps = matching_steps_for_current_level;
+          FlowGraphs primary_parents, secondary_parents;
+          GetUnmatchedParents(context->primary_call_graph_,
+                              fixed_point.GetPrimary()->GetCallGraphVertex(),
+                              &primary_parents);
+          GetUnmatchedParents(context->secondary_call_graph_,
+                              fixed_point.GetSecondary()->GetCallGraphVertex(),
+                              &secondary_parents);
+          if (!primary_parents.empty() && !secondary_parents.empty()) {
+            more_fixed_points_discovered |= step->FindFixedPoints(
+                // Here the matched functions are callees, not callers.
+                /*primary_parent=*/nullptr, /*secondary_parent=*/nullptr,
+                primary_parents, secondary_parents, *context, matching_steps,
+                basic_block_steps);
+          }
+        }
+      } while (more_fixed_points_discovered);
+      if (cancelled) {
+        break;
       }
 
-      // Propagate up to the parents of the new fixed points.
-      for (const auto& fixed_point : context->fixed_points_) {
-        matching_steps = matching_steps_for_current_level;
-        FlowGraphs primary_parents, secondary_parents;
-        GetUnmatchedParents(context->primary_call_graph_,
-                            fixed_point.GetPrimary()->GetCallGraphVertex(),
-                            &primary_parents);
-        GetUnmatchedParents(context->secondary_call_graph_,
-                            fixed_point.GetSecondary()->GetCallGraphVertex(),
-                            &secondary_parents);
-        if (!primary_parents.empty() && !secondary_parents.empty()) {
-          // The matched functions are callees here. Supplying them as
-          // callers would let call-position steps (including recursive
-          // tie breakers) look up calls in the wrong direction.
-          more_fixed_points_discovered |= step->FindFixedPoints(
-              /*primary_parent=*/nullptr, /*secondary_parent=*/nullptr,
-              primary_parents, secondary_parents, *context, matching_steps,
-              basic_block_steps);
+      // After collecting initial fixed points for this step: iterate over all
+      // of them and find call reference fixed points.
+      //
+      // Also, a function that calls a matched function and has the same code as
+      // one that calls its counterpart is very likely that function's
+      // counterpart. The hash step can only use this for callees that were
+      // matched before it ran, so look at the callers of every new match again.
+      // Both produce new matches, which get the same treatment.
+      for (;;) {
+        std::vector<FixedPoint*> pending;
+        for (FixedPoint* fixed_point : context->new_fixed_points_) {
+          if (processed.insert(fixed_point).second) {
+            pending.push_back(fixed_point);
+          }
+        }
+        if (pending.empty()) {
+          break;
+        }
+        for (FixedPoint* fixed_point : pending) {
+          FindCallReferenceFixedPoints(fixed_point, context, basic_block_steps);
+          if (same_code_step == nullptr) {
+            continue;
+          }
+          FlowGraphs primary_parents, secondary_parents;
+          GetUnmatchedParents(context->primary_call_graph_,
+                              fixed_point->GetPrimary()->GetCallGraphVertex(),
+                              &primary_parents);
+          GetUnmatchedParents(context->secondary_call_graph_,
+                              fixed_point->GetSecondary()->GetCallGraphVertex(),
+                              &secondary_parents);
+          if (!primary_parents.empty() && !secondary_parents.empty()) {
+            MatchingSteps steps = {same_code_step};
+            same_code_step->FindFixedPoints(
+                fixed_point->GetPrimary(), fixed_point->GetSecondary(),
+                primary_parents, secondary_parents, *context, steps,
+                basic_block_steps);
+          }
         }
       }
-    } while (more_fixed_points_discovered);
-
-    if (cancelled) {
-      break;
     }
-
-    // After collecting initial fixed points for this step: iterate over all of
-    // them and find call reference fixed points.
-    for (auto* fixed_point : context->new_fixed_points_) {
-      FindCallReferenceFixedPoints(fixed_point, context, basic_block_steps);
-    }
+    context->pair_ties_ = true;
   }
 
   // Runs even when cancelled: the change flags are what make the matches found
@@ -524,6 +577,192 @@ void GetCountsAndHistogram(const FlowGraphs& flow_graphs1,
 }
 
 // Flow graph similarity includes library functions.
+namespace {
+
+// Whether a function has a counterpart that is the same code once small
+// callees are in place.
+bool IsSameWithCalleesInPlace(const FlowGraph& flow_graph) {
+  const FixedPoint* fixed_point = flow_graph.GetFixedPoint();
+  if (fixed_point == nullptr) {
+    return false;
+  }
+  const FlowGraph& primary = *fixed_point->GetPrimary();
+  const FlowGraph& secondary = *fixed_point->GetSecondary();
+  return primary.HasPositionIndependentHash() &&
+         secondary.HasPositionIndependentHash() &&
+         primary.GetHashWithInlinedCallees() ==
+             secondary.GetHashWithInlinedCallees();
+}
+
+// Answers for the functions of one binary whether all their code is compared
+// in the functions that use them.
+class InPlaceFinder {
+ public:
+  explicit InPlaceFinder(const FlowGraphs& flow_graphs) {
+    for (const FlowGraph* flow_graph : flow_graphs) {
+      for (const auto& reference : flow_graph->GetFunctionReferences()) {
+        users_[reference.target].push_back({flow_graph, reference.in_place});
+      }
+    }
+  }
+
+  bool IsComparedInPlace(const FlowGraph* flow_graph) {
+    // Functions that only lead to each other lead nowhere: while this one is
+    // being looked at, the answer is no.
+    const auto [state, is_new] = states_.try_emplace(flow_graph, false);
+    if (!is_new) {
+      return state->second;
+    }
+    const auto users = users_.find(flow_graph->GetEntryPointAddress());
+    if (users == users_.end() || !flow_graph->IsInlineCandidate()) {
+      return false;
+    }
+    for (const User& user : users->second) {
+      // The user has this function in place and is the same as its
+      // counterpart, or is itself in place wherever it is used.
+      if (!user.in_place || !user.flow_graph->HasAllSmallCalleesInPlace() ||
+          !(IsSameWithCalleesInPlace(*user.flow_graph) ||
+            IsComparedInPlace(user.flow_graph))) {
+        return false;
+      }
+    }
+    states_[flow_graph] = true;
+    return true;
+  }
+
+ private:
+  struct User {
+    const FlowGraph* flow_graph;
+    bool in_place;
+  };
+  absl::flat_hash_map<Address, std::vector<User>> users_;
+  absl::flat_hash_map<const FlowGraph*, bool> states_;
+};
+
+}  // namespace
+
+FunctionsComparedInPlace FindFunctionsComparedInPlace(
+    const FlowGraphs& flow_graphs1, const FlowGraphs& flow_graphs2) {
+  FunctionsComparedInPlace result;
+  InPlaceFinder finder1(flow_graphs1);
+  InPlaceFinder finder2(flow_graphs2);
+  for (const FlowGraph* flow_graph : flow_graphs1) {
+    const FixedPoint* fixed_point = flow_graph->GetFixedPoint();
+    if (IsSameWithCalleesInPlace(*flow_graph) ||
+        !finder1.IsComparedInPlace(flow_graph)) {
+      continue;
+    }
+    if (fixed_point == nullptr) {
+      result.primary.push_back(flow_graph->GetEntryPointAddress());
+    } else if (finder2.IsComparedInPlace(fixed_point->GetSecondary())) {
+      result.primary.push_back(flow_graph->GetEntryPointAddress());
+      result.secondary.push_back(
+          fixed_point->GetSecondary()->GetEntryPointAddress());
+    }
+  }
+  for (const FlowGraph* flow_graph : flow_graphs2) {
+    if (flow_graph->GetFixedPoint() == nullptr &&
+        finder2.IsComparedInPlace(flow_graph)) {
+      result.secondary.push_back(flow_graph->GetEntryPointAddress());
+    }
+  }
+  std::sort(result.primary.begin(), result.primary.end());
+  std::sort(result.secondary.begin(), result.secondary.end());
+  return result;
+}
+
+namespace {
+
+// The same code, and different code once small callees are in place.
+bool DiffersInPlace(const FlowGraph& primary, const FlowGraph& secondary) {
+  return primary.HasPositionIndependentHash() &&
+         secondary.HasPositionIndependentHash() &&
+         primary.GetHash() == secondary.GetHash() &&
+         primary.GetHashWithInlinedCallees() !=
+             secondary.GetHashWithInlinedCallees();
+}
+
+// Whether the instructions of `target` may stand in for a call of it in
+// `caller`.
+bool MayBeInPlace(const FlowGraph* target, const FlowGraph& caller) {
+  return target != nullptr && target != &caller && target->IsInlineCandidate();
+}
+
+}  // namespace
+
+std::vector<std::pair<Address, Address>> FindMatchesDifferingInPlace(
+    const FixedPoints& fixed_points) {
+  std::vector<std::pair<Address, Address>> result;
+  for (const FixedPoint& fixed_point : fixed_points) {
+    const FlowGraph& primary = *fixed_point.GetPrimary();
+    const FlowGraph& secondary = *fixed_point.GetSecondary();
+    if (DiffersInPlace(primary, secondary)) {
+      result.emplace_back(primary.GetEntryPointAddress(),
+                          secondary.GetEntryPointAddress());
+    }
+  }
+  std::sort(result.begin(), result.end());
+  return result;
+}
+
+std::vector<CalleesDifferingInPlace> FindCalleesDifferingInPlace(
+    const FixedPoints& fixed_points) {
+  std::vector<CalleesDifferingInPlace> result;
+  for (const FixedPoint& fixed_point : fixed_points) {
+    const FlowGraph& primary = *fixed_point.GetPrimary();
+    const FlowGraph& secondary = *fixed_point.GetSecondary();
+    if (!DiffersInPlace(primary, secondary)) {
+      continue;
+    }
+    // The same code calls and jumps at the same places.
+    const auto targets1 = primary.GetTransferTargets();
+    const auto targets2 = secondary.GetTransferTargets();
+    bool all_matched = targets1.size() == targets2.size();
+    std::vector<std::pair<Address, Address>> callees;
+    for (size_t i = 0; all_matched && i < targets1.size(); ++i) {
+      const FlowGraph* target1 = targets1[i].target;
+      const FlowGraph* target2 = targets2[i].target;
+      const bool in_place1 = MayBeInPlace(target1, primary);
+      const bool in_place2 = MayBeInPlace(target2, secondary);
+      if (targets1[i].offset != targets2[i].offset) {
+        all_matched = false;
+      } else if (!in_place1 && !in_place2) {
+        // A call on both sides, whatever it is a call of.
+      } else if (target1 == nullptr || target2 == nullptr) {
+        all_matched = false;
+      } else if (in_place1 && in_place2 &&
+                 target1->GetHashWithInlinedCallees() ==
+                     target2->GetHashWithInlinedCallees()) {
+        // The same code.
+      } else if (target1->GetFixedPoint() != nullptr &&
+                 target1->GetFixedPoint()->GetSecondary() == target2) {
+        callees.emplace_back(target1->GetEntryPointAddress(),
+                             target2->GetEntryPointAddress());
+      } else {
+        all_matched = false;
+      }
+    }
+    if (!all_matched) {
+      continue;
+    }
+    std::sort(callees.begin(), callees.end());
+    callees.erase(std::unique(callees.begin(), callees.end()), callees.end());
+    for (const auto& [callee1, callee2] : callees) {
+      result.push_back({primary.GetEntryPointAddress(),
+                        secondary.GetEntryPointAddress(), callee1, callee2});
+    }
+  }
+  std::sort(result.begin(), result.end(),
+            [](const CalleesDifferingInPlace& one,
+               const CalleesDifferingInPlace& two) {
+              return std::tie(one.primary, one.secondary, one.primary_callee,
+                              one.secondary_callee) <
+                     std::tie(two.primary, two.secondary, two.primary_callee,
+                              two.secondary_callee);
+            });
+  return result;
+}
+
 double GetSimilarityScore(const FlowGraph& flow_graph1,
                           const FlowGraph& flow_graph2,
                           const Histogram& histogram, const Counts& counts) {
@@ -552,10 +791,20 @@ double GetSimilarityScore(const FlowGraph& flow_graph1,
       counts[Counts::kFlowGraphEdgesSecondaryNonLibrary] +
       counts[Counts::kFlowGraphEdgesSecondaryLibrary];
 
-  if (basic_block_matches == basic_blocks_primary &&
-      basic_block_matches == basic_blocks_secondary &&
-      instruction_matches == instructions_primary &&
-      instruction_matches == instructions_secondary) {
+  // Instruction matching compares mnemonics. Where normalized bytes are
+  // available, also check the operands before declaring the code identical.
+  if (flow_graph1.HasPositionIndependentHash() &&
+      flow_graph2.HasPositionIndependentHash() &&
+      basic_blocks_primary > 0 && basic_blocks_secondary > 0) {
+    if (flow_graph1.GetHash() == flow_graph2.GetHash() ||
+        flow_graph1.GetHashWithInlinedCallees() ==
+            flow_graph2.GetHashWithInlinedCallees()) {
+      return 1.0;
+    }
+  } else if (basic_block_matches == basic_blocks_primary &&
+             basic_block_matches == basic_blocks_secondary &&
+             instruction_matches == instructions_primary &&
+             instruction_matches == instructions_secondary) {
     return 1.0;
   }
 
@@ -587,11 +836,20 @@ double GetSimilarityScore(const CallGraph& call_graph1,
                           const CallGraph& call_graph2,
                           const Histogram& histogram, const Counts& counts) {
   double similarity = 0;
-  similarity +=
-      0.35 * counts[Counts::kFlowGraphEdgeMatchesNonLibrary] /
-      (std::max(1.0,
-                0.5 * (counts[Counts::kFlowGraphEdgesPrimaryNonLibrary] +
-                       counts[Counts::kFlowGraphEdgesSecondaryNonLibrary])));
+  const uint64_t edges_primary =
+      counts[Counts::kFlowGraphEdgesPrimaryNonLibrary];
+  const uint64_t edges_secondary =
+      counts[Counts::kFlowGraphEdgesSecondaryNonLibrary];
+  if (edges_primary == 0 && edges_secondary == 0 &&
+      counts[Counts::kBasicBlockMatchesNonLibrary] > 0) {
+    // Neither side has any edges, so there is nothing here that could fail to
+    // match. Without this, such binaries are capped at 0.65 no matter how well
+    // everything else lines up.
+    similarity += 0.35;
+  } else {
+    similarity += 0.35 * counts[Counts::kFlowGraphEdgeMatchesNonLibrary] /
+                  (std::max(1.0, 0.5 * (edges_primary + edges_secondary)));
+  }
   similarity +=
       0.25 * counts[Counts::kBasicBlockMatchesNonLibrary] /
       (std::max(1.0, 0.5 * (counts[Counts::kBasicBlocksPrimaryNonLibrary] +

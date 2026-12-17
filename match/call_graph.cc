@@ -15,12 +15,17 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 
 #include <algorithm>
+#include <map>
+#include <functional>
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "third_party/absl/base/nullability.h"
 #include "third_party/absl/container/flat_hash_map.h"
@@ -31,6 +36,7 @@
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/function_address_sequence.h"
 #include "third_party/zynamics/bindiff/match/function_call_graph_edges_mdindex.h"
@@ -40,6 +46,7 @@
 #include "third_party/zynamics/bindiff/match/function_call_sequence.h"
 #include "third_party/zynamics/bindiff/match/function_feature.h"
 #include "third_party/zynamics/bindiff/match/function_neighbour_assignment.h"
+#include "third_party/zynamics/bindiff/match/function_code_similarity.h"
 #include "third_party/zynamics/bindiff/match/function_flow_graph_edges_mdindex.h"
 #include "third_party/zynamics/bindiff/match/function_flow_graph_mdindex.h"
 #include "third_party/zynamics/bindiff/match/function_hash.h"
@@ -48,8 +55,11 @@
 #include "third_party/zynamics/bindiff/match/function_name_hash.h"
 #include "third_party/zynamics/bindiff/match/function_prime.h"
 #include "third_party/zynamics/bindiff/match/function_string_refs.h"
+#include "third_party/zynamics/binexport/util/format.h"
 
 namespace security::bindiff {
+
+using binexport::FormatAddress;
 
 bool IsValidCandidate(const FlowGraph* flow_graph) {
   return !flow_graph->GetFixedPoint() &&
@@ -181,8 +191,236 @@ bool FindFixedPointsEdge(const FlowGraph* primary_parent,
   return fixed_points_discovered;
 }
 
+namespace {
+
+// Functions of one side that share a feature, in address order.
+using Group = std::vector<FlowGraph*>;
+using Groups = std::map<uint64_t, Group>;
+
+auto GroupBy(const FlowGraphs& flow_graphs, bool by_name,
+               const std::function<bool(const FlowGraph*)>& is_candidate,
+               const std::function<uint64_t(const FlowGraph&)>& feature) {
+  std::map<std::pair<uint64_t, absl::string_view>, Group> groups;
+  for (FlowGraph* graph : flow_graphs) {
+    if (is_candidate(graph)) {
+      absl::string_view name;
+      if (by_name) {
+        name = graph->GetNameKey();
+      }
+      groups[{feature(*graph), name}].push_back(graph);
+    }
+  }
+  return groups;
+}
+
+bool AddMatch(FlowGraph* primary, FlowGraph* secondary,
+              const MatchingStep& step, MatchingContext& context,
+              const MatchingStepsFlowGraph& default_steps) {
+  const auto [fixed_point_it, inserted] =
+      context.AddFixedPoint(primary, secondary, step.name());
+  if (!inserted) {
+    return false;
+  }
+  FixedPoint& fixed_point = const_cast<FixedPoint&>(*fixed_point_it);
+  FindFixedPointsBasicBlock(&fixed_point, &context, default_steps);
+  UpdateFixedPointConfidence(fixed_point);
+  return true;
+}
+
+// Pairs the members of two groups that have the same `key`, in address order.
+bool PairByKey(const Group& primary, const Group& secondary,
+               const std::function<uint64_t(const FlowGraph&)>& key,
+               const MatchingStep& step, MatchingContext& context,
+               const MatchingStepsFlowGraph& default_steps) {
+  Groups by_key_1, by_key_2;
+  for (FlowGraph* graph : primary) {
+    if (!graph->GetFixedPoint()) {
+      by_key_1[key(*graph)].push_back(graph);
+    }
+  }
+  for (FlowGraph* graph : secondary) {
+    if (!graph->GetFixedPoint()) {
+      by_key_2[key(*graph)].push_back(graph);
+    }
+  }
+  bool discovered = false;
+  for (const auto& [value, group_1] : by_key_1) {
+    const auto found = by_key_2.find(value);
+    if (found == by_key_2.end()) {
+      continue;
+    }
+    const Group& group_2 = found->second;
+    for (size_t i = 0; i < group_1.size() && i < group_2.size(); ++i) {
+      discovered |=
+          AddMatch(group_1[i], group_2[i], step, context, default_steps);
+    }
+  }
+  return discovered;
+}
+
+// Pairs the members of two groups that refer to the same strings, in address
+// order. Members that refer to no strings are left alone. With `only_unique`,
+// so are those that share their strings with another member of their group.
+// With `refine`, the members of a pair also have to agree in that.
+bool PairByStrings(const Group& primary, const Group& secondary,
+                   bool only_unique,
+                   const std::function<uint64_t(const FlowGraph&)>* refine,
+                   const MatchingStep& step, MatchingContext& context,
+                   const MatchingStepsFlowGraph& default_steps) {
+  Groups by_key_1, by_key_2;
+  const auto add = [refine](FlowGraph* graph, Groups* groups) {
+    if (!graph->GetFixedPoint() && graph->GetStringReferences() > 1) {
+      (*groups)[CombineStableHash(refine ? (*refine)(*graph) : 0,
+                                  graph->GetStringReferences())]
+          .push_back(graph);
+    }
+  };
+  for (FlowGraph* graph : primary) {
+    add(graph, &by_key_1);
+  }
+  for (FlowGraph* graph : secondary) {
+    add(graph, &by_key_2);
+  }
+  bool discovered = false;
+  for (const auto& [value, group_1] : by_key_1) {
+    const auto found = by_key_2.find(value);
+    if (found == by_key_2.end()) {
+      continue;
+    }
+    const Group& group_2 = found->second;
+    if (only_unique && (group_1.size() != 1 || group_2.size() != 1)) {
+      continue;
+    }
+    for (size_t i = 0; i < group_1.size() && i < group_2.size(); ++i) {
+      discovered |=
+          AddMatch(group_1[i], group_2[i], step, context, default_steps);
+    }
+  }
+  return discovered;
+}
+
+}  // namespace
+
+bool FindFixedPointsInGroups(
+    const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
+    FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+    MatchingContext& context, MatchingSteps& matching_steps,
+    const MatchingStepsFlowGraph& default_steps,
+    const std::function<bool(const FlowGraph*)>& is_candidate,
+    const std::function<uint64_t(const FlowGraph&)>& feature,
+    const std::function<uint64_t(const FlowGraph&)>& refine,
+    bool forward_non_candidates, bool pair_rest_in_order) {
+  const MatchingStep& step = *matching_steps.front();
+  matching_steps.pop_front();
+
+  // As opposed to the whole binary.
+  const bool handed_a_group = &flow_graphs_1 != &context.primary_flow_graphs_;
+  const bool by_name = step.name() == "function: name hash matching";
+  auto groups_1 = GroupBy(flow_graphs_1, by_name, is_candidate, feature);
+  auto groups_2 = GroupBy(flow_graphs_2, by_name, is_candidate, feature);
+  bool discovered = false;
+  for (auto& [key, primary] : groups_1) {
+    const auto found = groups_2.find(key);
+    if (found == groups_2.end()) {
+      continue;
+    }
+    Group& secondary = found->second;
+    if (primary.size() == 1 && secondary.size() == 1) {
+      // Among the few functions that the callers or callees of a match are,
+      // two that refer to different strings are not taken for each other:
+      // each may have its like elsewhere, and the whole binary gets its turn
+      // with this step.
+      if (!handed_a_group || primary.front()->GetStringReferences() ==
+                                 secondary.front()->GetStringReferences()) {
+        discovered |= AddMatch(primary.front(), secondary.front(), step,
+                               context, default_steps);
+      }
+      continue;
+    }
+
+    // A string that only one of them refers to on either side says more
+    // about which is which than where they sit.
+    discovered |= PairByStrings(primary, secondary, /*only_unique=*/true,
+                                /*refine=*/nullptr, step, context,
+                                default_steps);
+
+    if (!matching_steps.empty()) {
+      MatchingStep* drill_down_step = matching_steps.front();
+      FlowGraphs drill_down_1(primary.begin(), primary.end());
+      FlowGraphs drill_down_2(secondary.begin(), secondary.end());
+      discovered |= drill_down_step->FindFixedPoints(
+          primary_parent, secondary_parent, drill_down_1, drill_down_2,
+          context, matching_steps, default_steps);
+      matching_steps.push_front(drill_down_step);
+    }
+    // Identical raw bytes can contain relative references to different
+    // targets. Leave unresolved copies for caller and callee propagation.
+    if (!context.pair_ties_ ||
+        (!by_name && (!primary.front()->HasPositionIndependentHash() ||
+                      !secondary.front()->HasPositionIndependentHash()))) {
+      continue;
+    }
+    // Functions with the same real name first, so that a named function is
+    // not taken for an unnamed copy while its namesake goes without.
+    discovered |= PairByKey(
+        primary, secondary,
+        [&refine](const FlowGraph& graph) {
+          return CombineStableHash(
+              refine(graph), graph.HasRealName()
+                                 ? GetStableHash(graph.GetGoodName())
+                                 : 0);
+        },
+        step, context, default_steps);
+    // Then those that refer to the same strings, and of those that differ in
+    // `refine` the ones that are the only ones left with their strings.
+    discovered |= PairByStrings(primary, secondary, /*only_unique=*/false,
+                                &refine, step, context, default_steps);
+    discovered |= PairByStrings(primary, secondary, /*only_unique=*/true,
+                                /*refine=*/nullptr, step, context,
+                                default_steps);
+    discovered |=
+        PairByKey(primary, secondary, refine, step, context, default_steps);
+    if (pair_rest_in_order) {
+      discovered |= PairByKey(
+          primary, secondary, [](const FlowGraph&) { return uint64_t{0}; },
+          step, context, default_steps);
+    }
+  }
+
+  // Not for the whole binary: every function gets its turn with the next step
+  // anyway.
+  if (forward_non_candidates && handed_a_group && !matching_steps.empty()) {
+    FlowGraphs rest_1, rest_2;
+    for (FlowGraph* graph : flow_graphs_1) {
+      if (!graph->GetFixedPoint() && !is_candidate(graph)) {
+        rest_1.insert(graph);
+      }
+    }
+    for (FlowGraph* graph : flow_graphs_2) {
+      if (!graph->GetFixedPoint() && !is_candidate(graph)) {
+        rest_2.insert(graph);
+      }
+    }
+    if (!rest_1.empty() && !rest_2.empty()) {
+      MatchingStep* next_step = matching_steps.front();
+      discovered |= next_step->FindFixedPoints(
+          primary_parent, secondary_parent, rest_1, rest_2, context,
+          matching_steps, default_steps);
+      matching_steps.push_front(next_step);
+    }
+  }
+  return discovered;
+}
+
 bool CheckExtraConditions(const FlowGraph* primary, const FlowGraph* secondary,
                           const MatchingStep* step) {
+  if (step->requires_similar_code()) {
+    // Negative if the code of either cannot be compared.
+    const double similarity = GetCodeSimilarity(*primary, *secondary);
+    if (similarity >= 0.0 && similarity < kMinCodeSimilarityForPosition) {
+      return false;
+    }
+  }
   if (!step->strict_equivalence()) {
     return true;
   }
@@ -294,7 +532,8 @@ double MatchingStep::confidence() const {
   return config::MatchingStepConfidence(name_, confidence_);
 }
 
-void BaseMatchingStepEdgesMdIndex::FeatureDestructor(EdgeFeatures* feature) {
+void BaseMatchingStepEdgesMdIndex::FeatureDestructor(
+    EdgeFeatureIndex* feature) {
   delete feature;
 }
 
@@ -333,31 +572,25 @@ void BaseMatchingStepEdgesMdIndex::GetUnmatchedEdgesMdIndex(
     EdgeFeatures* edges) {
   CHECK(edges->empty());
   bool is_primary = type == kPrimaryCallGraph;
-  const CallGraph& call_graph = is_primary ? context->primary_call_graph_
-                                           : context->secondary_call_graph_;
+  CallGraph& call_graph = is_primary ? context->primary_call_graph_
+                                     : context->secondary_call_graph_;
   // We go to great lengths to not keep any writeable data inside the step
   // class, instead relying on matching context (see MatchingStep
   // declaration), as step is used by multiple threads and must be reentrant.
   MatchingContext::FeatureId feature_id =
       is_primary ? primary_feature_ : secondary_feature_;
-  EdgeFeatures* cached =
+  EdgeFeatureIndex* cached =
       context->HasCachedFeatures(feature_id)
-          ? context->GetCachedFeatures<EdgeFeatures*>(feature_id)
+          ? context->GetCachedFeatures<EdgeFeatureIndex*>(feature_id)
           : nullptr;
   if (cached) {
     FilterResults(*cached, call_graph, flow_graphs, edges);
     return;
   }
-  CallGraph::EdgeIterator edge;
-  CallGraph::EdgeIterator end;
-  auto edge_features = std::make_unique<EdgeFeatures>();
+  auto index = std::make_unique<EdgeFeatureIndex>();
+  EdgeFeatures* edge_features = &index->features;
   for (auto [edge, end] = boost::edges(call_graph.GetGraph()); edge != end;
        ++edge) {
-    // TODO(cblichmann): Refactor. There is a (near) identical copy of the
-    //                   candidate selection logic in
-    //                   GetUnmatchedEdgesCallGraphMdIndex() and
-    //                   GetUnmatchedEdgesProximityMdIndex().
-
     if (call_graph.IsDuplicate(*edge) || call_graph.IsCircular(*edge)) {
       continue;
     }
@@ -376,23 +609,80 @@ void BaseMatchingStepEdgesMdIndex::GetUnmatchedEdgesMdIndex(
     edge_features->push_back(
         MakeEdgeFeature(*edge, call_graph, source, target));
   }
-  FilterResults(*edge_features, call_graph, flow_graphs, edges);
+  BuildIncidence(call_graph, index.get());
+  FilterResults(*index, call_graph, flow_graphs, edges);
   if (context->HasCachedFeatures(feature_id)) {
-    context->SetCachedFeatures(feature_id, edge_features.release(),
-                               FeatureDestructor);
+    context->SetCachedFeatures(feature_id, index.release(), FeatureDestructor);
   }
 }
 
 // This functions takes all features and returns only currently relevant ones.
-void BaseMatchingStepEdgesMdIndex::FilterResults(
-    const EdgeFeatures& all_features, const CallGraph& call_graph,
-    const FlowGraphs& flow_graphs, EdgeFeatures* edges) {
-  for (const auto& edge_feature : all_features) {
+void BaseMatchingStepEdgesMdIndex::FilterResults(const EdgeFeatureIndex& index,
+                                                 const CallGraph& call_graph,
+                                                 const FlowGraphs& flow_graphs,
+                                                 EdgeFeatures* edges) {
+  const EdgeFeatures& all_features = index.features;
+  if (all_features.empty()) {
+    return;
+  }
+  const auto endpoints = [&call_graph](const EdgeFeature& edge_feature) {
     const CallGraph::Edge& edge = edge_feature.edge;
-    FlowGraph* source =
-        call_graph.GetFlowGraph(boost::source(edge, call_graph.GetGraph()));
-    FlowGraph* target =
-        call_graph.GetFlowGraph(boost::target(edge, call_graph.GetGraph()));
+    return std::pair<FlowGraph*, FlowGraph*>(
+        call_graph.GetFlowGraph(boost::source(edge, call_graph.GetGraph())),
+        call_graph.GetFlowGraph(boost::target(edge, call_graph.GetGraph())));
+  };
+
+  // Diff() calls this for the callers and callees of every fixed point, so
+  // scanning all features each time is O(functions * calls) overall. Only look
+  // at the features incident to the requested flow graphs, unless that would
+  // be more work than the full scan.
+  const size_t num_vertices =
+      index.offsets.empty() ? 0 : index.offsets.size() - 1;
+  size_t num_incident = 0;
+  bool vertices_current = true;
+  for (const FlowGraph* flow_graph : flow_graphs) {
+    const CallGraph::Vertex vertex = flow_graph->GetCallGraphVertex();
+    // The indexed lookup below relies on the cached vertex being current. A
+    // stale one would silently select the wrong edges, so use the full scan
+    // instead, which looks up flow graphs by address.
+    const bool current = vertex < num_vertices &&
+                         call_graph.GetFlowGraph(vertex) == flow_graph;
+    DCHECK(current) << "Stale call graph vertex for flow graph at "
+                    << FormatAddress(flow_graph->GetEntryPointAddress());
+    if (!current) {
+      vertices_current = false;
+      break;
+    }
+    num_incident += index.offsets[vertex + 1] - index.offsets[vertex];
+  }
+  if (vertices_current && num_incident < all_features.size()) {
+    std::vector<uint32_t> candidates;
+    candidates.reserve(num_incident);
+    for (const FlowGraph* flow_graph : flow_graphs) {
+      const CallGraph::Vertex vertex = flow_graph->GetCallGraphVertex();
+      candidates.insert(candidates.end(),
+                        index.incident.begin() + index.offsets[vertex],
+                        index.incident.begin() + index.offsets[vertex + 1]);
+    }
+    // Edges between two requested flow graphs show up twice. Sorting also
+    // restores the original feature order.
+    std::sort(candidates.begin(), candidates.end());
+    candidates.erase(std::unique(candidates.begin(), candidates.end()),
+                     candidates.end());
+    for (const uint32_t candidate : candidates) {
+      const EdgeFeature& edge_feature = all_features[candidate];
+      const auto [source, target] = endpoints(edge_feature);
+      // Already a fixed point, no need to evaluate again.
+      if (source->GetFixedPoint() != 0 && target->GetFixedPoint() != 0) {
+        continue;
+      }
+      edges->push_back(edge_feature);
+    }
+    return;
+  }
+
+  for (const auto& edge_feature : all_features) {
+    const auto [source, target] = endpoints(edge_feature);
     // Already a fixed point, no need to evaluate again.
     if (source->GetFixedPoint() != 0 && target->GetFixedPoint() != 0) {
       continue;
@@ -441,6 +731,40 @@ MatchingStep* absl_nullable FeatureStepForName(absl::string_view config_name) {
 
 }  // namespace
 
+void BaseMatchingStepEdgesMdIndex::BuildIncidence(const CallGraph& call_graph,
+                                                  EdgeFeatureIndex* index) {
+  const auto& graph = call_graph.GetGraph();
+  const size_t num_vertices = boost::num_vertices(graph);
+  const EdgeFeatures& features = index->features;
+  // Each feature appears in up to two incidence lists, and offsets are 32-bit.
+  CHECK_LE(features.size(), std::numeric_limits<uint32_t>::max() / 2);
+
+  std::vector<uint32_t> degree(num_vertices, 0);
+  for (const auto& feature : features) {
+    const CallGraph::Vertex source = boost::source(feature.edge, graph);
+    const CallGraph::Vertex target = boost::target(feature.edge, graph);
+    ++degree[source];
+    if (target != source) {
+      ++degree[target];
+    }
+  }
+  index->offsets.assign(num_vertices + 1, 0);
+  for (size_t vertex = 0; vertex < num_vertices; ++vertex) {
+    index->offsets[vertex + 1] = index->offsets[vertex] + degree[vertex];
+  }
+  index->incident.resize(index->offsets[num_vertices]);
+  std::vector<uint32_t> next(index->offsets.begin(), index->offsets.end() - 1);
+  // Filled in feature order, so each vertex's list is sorted.
+  for (uint32_t i = 0; i < features.size(); ++i) {
+    const CallGraph::Vertex source = boost::source(features[i].edge, graph);
+    const CallGraph::Vertex target = boost::target(features[i].edge, graph);
+    index->incident[next[source]++] = i;
+    if (target != source) {
+      index->incident[next[target]++] = i;
+    }
+  }
+}
+
 MatchingSteps GetDefaultMatchingSteps() {
   static const auto* algorithms =
       []() -> absl::flat_hash_map<std::string, MatchingStep*>* {
@@ -463,6 +787,9 @@ MatchingSteps GetDefaultMatchingSteps() {
              new MatchingStepCallSequence(MatchingStepCallSequence::SEQUENCE),
              new MatchingStepPrime(),
              new MatchingStepHash(),
+             new MatchingStepHashWithCallees(),
+             new MatchingStepHashWithInlinedCallees(),
+             new MatchingStepCodeSimilarity(),
              new MatchingStepFunctionStringReferences(),
              new MatchingStepFunctionInstructionCount(),
              new MatchingStepSequence(),

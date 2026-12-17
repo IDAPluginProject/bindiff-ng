@@ -17,7 +17,10 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "third_party/absl/base/nullability.h"
 #include "third_party/absl/container/btree_map.h"
@@ -35,7 +38,7 @@ namespace security::bindiff {
 class MatchingContext;
 
 // These need to be sorted
-using Histogram = absl::btree_map<std::string, size_t>;
+using Histogram = std::map<std::string, size_t>;
 using Confidences = absl::btree_map<std::string, double>;
 
 // Reported to a progress callback as a diff runs: before each matching step,
@@ -89,6 +92,55 @@ class ScopedCleanup {
 };
 
 void DeleteFlowGraphs(FlowGraphs* absl_nullable flow_graphs);
+
+// Functions that are no difference between the two binaries although they
+// have no counterpart, or one with other code: small functions that are a
+// single run of instructions, where every function that calls or jumps to
+// one is the same as its own counterpart once the instructions are put in
+// the place of the call, see FlowGraph::GetHashWithInlinedCallees(). An
+// outliner makes such functions out of instructions that several functions
+// share, and picks them anew for every build. All code of such a function is
+// then in both binaries, in the same places, and only how it was cut into
+// functions differs.
+//
+// For a matched pair, both functions are listed, and only if this holds for
+// both and they are not the same code with their own callees in place. Call
+// after Diff().
+struct FunctionsComparedInPlace {
+  std::vector<Address> primary;
+  std::vector<Address> secondary;
+};
+FunctionsComparedInPlace FindFunctionsComparedInPlace(
+    const FlowGraphs& flow_graphs1, const FlowGraphs& flow_graphs2);
+
+// Matches of two functions whose own instructions are the same, and that are
+// not the same code once the instructions of their small callees are put in
+// the place of the calls, see FlowGraph::GetHashWithInlinedCallees(): as the
+// addresses of the primary and the secondary function, in that order. The
+// similarity of such a match says that nothing changed, which is true of the
+// two functions and not of the outlined code that belongs to them. Where a
+// function was looked at with too many callees to put them all in place, it
+// is listed as well. Call after Diff().
+std::vector<std::pair<Address, Address>> FindMatchesDifferingInPlace(
+    const FixedPoints& fixed_points);
+
+// A small callee of each function of a match that
+// FindMatchesDifferingInPlace() lists, the two matched with each other and
+// different in their code.
+struct CalleesDifferingInPlace {
+  Address primary;
+  Address secondary;
+  Address primary_callee;
+  Address secondary_callee;
+};
+
+// Returns those callees for the matches that differ in nothing else. Such a
+// match says nothing that the matches of its callees do not say, as long as
+// those are looked at. Matches that also differ where the two functions call
+// code that was not matched with each other are left out, with all of their
+// callees. Call after Diff().
+std::vector<CalleesDifferingInPlace> FindCalleesDifferingInPlace(
+    const FixedPoints& fixed_points);
 
 // Removes all fixed point assignments from flow graphs so they can be used
 // again for a different comparison.

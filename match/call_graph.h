@@ -104,11 +104,23 @@ class MatchingStep {
 
   bool strict_equivalence() const { return strict_equivalence_; }
 
+  // Whether the step pairs functions that it cannot tell apart, see
+  // FindFixedPointsInGroups(). It is then run twice, and does so only the
+  // second time, after the matches it was sure of have been followed up.
+  bool resolves_ties() const { return resolves_ties_; }
+
+  // Whether the step goes by where a function is, and not by anything about
+  // the function. Two functions it would match then also have to have code in
+  // common, where that can be told, see GetCodeSimilarity().
+  bool requires_similar_code() const { return requires_similar_code_; }
+
  protected:
   std::string name_;
   std::string display_name_;
   double confidence_ = 0.0;
   bool strict_equivalence_ = false;
+  bool resolves_ties_ = false;
+  bool requires_similar_code_ = false;
 };
 
 struct EdgeFeature {
@@ -118,6 +130,16 @@ struct EdgeFeature {
 };
 
 using EdgeFeatures = std::vector<EdgeFeature>;
+
+// All edge features of a call graph, plus a per-vertex index of the features
+// whose edge starts or ends at that vertex (CSR layout).
+struct EdgeFeatureIndex {
+  EdgeFeatures features;
+  // Features incident to vertex v are incident[offsets[v]..offsets[v + 1]),
+  // stored as sorted indices into `features`.
+  std::vector<uint32_t> offsets;
+  std::vector<uint32_t> incident;
+};
 
 // A MatchingStep class that serves as the base class for all edge-based
 // matching steps that use the MD Index. It takes care of attaching EdgeFeature
@@ -141,22 +163,28 @@ class BaseMatchingStepEdgesMdIndex : public MatchingStep {
 
  protected:
   virtual EdgeFeature MakeEdgeFeature(CallGraph::Edge edge,
-                                      const CallGraph& call_graph,
+                                      CallGraph& call_graph,
                                       FlowGraph* source, FlowGraph* target) = 0;
 
  private:
   enum CallGraphType { kPrimaryCallGraph, kSecondaryCallGraph };
 
-  static void FeatureDestructor(EdgeFeatures* feature);
+  static void FeatureDestructor(EdgeFeatureIndex* feature);
 
   void GetUnmatchedEdgesMdIndex(MatchingContext* context, CallGraphType type,
                                 const FlowGraphs& flow_graphs,
                                 EdgeFeatures* edges);
 
+  // Builds the per-vertex part of the index from index->features.
+  static void BuildIncidence(const CallGraph& call_graph,
+                             EdgeFeatureIndex* index);
+
   // This functions takes all features and returns only currently relevant ones.
-  void FilterResults(const EdgeFeatures& all_features,
-                     const CallGraph& call_graph, const FlowGraphs& flow_graphs,
-                     EdgeFeatures* edges);
+  static void FilterResults(const EdgeFeatureIndex& index,
+                            const CallGraph& call_graph,
+                            const FlowGraphs& flow_graphs, EdgeFeatures* edges);
+
+  friend class BaseMatchingStepEdgesMdIndexPeer;  // For testing
 
   MatchingContext::FeatureId primary_feature_;
   MatchingContext::FeatureId secondary_feature_;
@@ -240,6 +268,44 @@ bool FindFixedPoints(const FlowGraph* primary_parent,
   }
   return fix_points_discovered;
 }
+
+// Matches functions that have the same `feature` on both sides, and takes
+// care of those that share it with others on their side.
+//
+// Functions that share a feature are first handed to the remaining steps,
+// which may tell them apart by where they sit in the call graph. What those
+// steps leave is split further by `refine`, and functions that still cannot be
+// told apart are paired in address order, unless the context says to leave
+// them, see MatchingContext::pair_ties_. This is for features that leave
+// little doubt, such as the same code or the same name, so that the worst
+// that happens is that one copy is taken for another.
+//
+// Before any of that, a function is paired with the one that refers to the
+// same strings if no other function of either group does, and before pairing
+// in address order, functions that refer to the same strings go first.
+//
+// With `pair_rest_in_order`, what `refine` tells apart is paired in address
+// order as well, for a feature that says the functions are the same one
+// whatever `refine` makes of them.
+//
+// With `forward_non_candidates`, functions that are not candidates for this
+// step are handed to the next one when this step was itself handed a group. A
+// step that only applies to some functions, those with a name for example,
+// would otherwise end the search for all others.
+//
+// The plain FindFixedPoints() above only hands such functions on, and the edge
+// based steps drop every function that has no call graph edge they can use.
+// A group of identical functions then mostly stays unmatched at this step and
+// is paired with unrelated functions further down.
+bool FindFixedPointsInGroups(
+    const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
+    FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+    MatchingContext& context, MatchingSteps& matching_steps,
+    const MatchingStepsFlowGraph& default_steps,
+    const std::function<bool(const FlowGraph*)>& is_candidate,
+    const std::function<uint64_t(const FlowGraph&)>& feature,
+    const std::function<uint64_t(const FlowGraph&)>& refine,
+    bool forward_non_candidates = false, bool pair_rest_in_order = false);
 
 bool FindFixedPointsEdge(const FlowGraph* primary_parent,
                          const FlowGraph* secondary_parent,

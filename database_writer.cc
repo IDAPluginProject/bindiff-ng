@@ -139,6 +139,7 @@ absl::StatusOr<std::unique_ptr<DatabaseWriter>> DatabaseWriter::Create(
   auto writer = absl::WrapUnique(new DatabaseWriter(
       std::move(database), Options().set_include_function_names(false)));
   writer->filename_ = filename;
+  writer->is_temporary_ = true;
   if (needs_init) {
     ABSL_RETURN_IF_ERROR(writer->PrepareDatabase());
     ABSL_RETURN_IF_ERROR(writer->WriteAlgorithms());
@@ -227,6 +228,13 @@ absl::Status DatabaseWriter::DeleteFromTempDatabase(Address primary,
 }
 
 absl::Status DatabaseWriter::PrepareDatabase() {
+  ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS loadsite"));
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("DROP TABLE IF EXISTS inlinedfunction"));
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("DROP TABLE IF EXISTS inlineddifference"));
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("DROP TABLE IF EXISTS inlineddifferencecallee"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS metadata"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS file"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS instruction"));
@@ -315,6 +323,86 @@ absl::Status DatabaseWriter::PrepareDatabase() {
                         "address2 BIGINT,"
                         "FOREIGN KEY(basicblockid) REFERENCES basicblock(id)"
                         ")"));
+  ABSL_RETURN_IF_ERROR(database_.Execute(
+      "CREATE TABLE loadsite (functionid INT, difference INT,"
+      "file INT, address BIGINT, word BIGINT, target BIGINT)"));
+  // Functions that are no difference between the two files although they
+  // are unmatched or matched with other code, see
+  // FindFunctionsComparedInPlace().
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("CREATE TABLE inlinedfunction ("
+                        "file INT,"
+                        "address BIGINT,"
+                        "UNIQUE(file, address),"
+                        "FOREIGN KEY(file) REFERENCES file(id)"
+                        ")"));
+  // Matches that differ in the code of their small callees only, see
+  // FindMatchesDifferingInPlace().
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("CREATE TABLE inlineddifference ("
+                        "address1 BIGINT,"
+                        "address2 BIGINT,"
+                        "UNIQUE(address1, address2)"
+                        ")"));
+  // For the matches of inlineddifference that differ in nothing but small
+  // callees matched with each other: those callees, see
+  // FindCalleesDifferingInPlace().
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("CREATE TABLE inlineddifferencecallee ("
+                        "address1 BIGINT,"
+                        "address2 BIGINT,"
+                        "callee1 BIGINT,"
+                        "callee2 BIGINT,"
+                        "UNIQUE(address1, address2, callee1, callee2)"
+                        ")"));
+  return absl::OkStatus();
+}
+
+absl::Status DatabaseWriter::WriteMatchesDifferingInPlace(
+    const FixedPoints& fixed_points) {
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement statement,
+      database_.Statement(
+          "INSERT INTO inlineddifference VALUES (:address1,:address2)"));
+  for (const auto& [primary, secondary] :
+       FindMatchesDifferingInPlace(fixed_points)) {
+    ABSL_RETURN_IF_ERROR(
+        statement.BindInt64(primary).BindInt64(secondary).Execute());
+    statement.Reset();
+  }
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement callee_statement,
+      database_.Statement("INSERT INTO inlineddifferencecallee VALUES "
+                          "(:address1,:address2,:callee1,:callee2)"));
+  for (const CalleesDifferingInPlace& row :
+       FindCalleesDifferingInPlace(fixed_points)) {
+    ABSL_RETURN_IF_ERROR(callee_statement.BindInt64(row.primary)
+                             .BindInt64(row.secondary)
+                             .BindInt64(row.primary_callee)
+                             .BindInt64(row.secondary_callee)
+                             .Execute());
+    callee_statement.Reset();
+  }
+  return absl::OkStatus();
+}
+
+absl::Status DatabaseWriter::WriteFunctionsComparedInPlace(
+    const FlowGraphs& flow_graphs1, const FlowGraphs& flow_graphs2) {
+  const FunctionsComparedInPlace functions =
+      FindFunctionsComparedInPlace(flow_graphs1, flow_graphs2);
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement statement,
+      database_.Statement(
+          "INSERT INTO inlinedfunction VALUES (:file,:address)"));
+  int file = 1;
+  for (const auto* addresses : {&functions.primary, &functions.secondary}) {
+    for (const Address address : *addresses) {
+      ABSL_RETURN_IF_ERROR(
+          statement.BindInt(file).BindInt64(address).Execute());
+      statement.Reset();
+    }
+    ++file;
+  }
   return absl::OkStatus();
 }
 
@@ -560,6 +648,42 @@ absl::Status DatabaseWriter::WriteAlgorithms() {
   return absl::OkStatus();
 }
 
+absl::Status DatabaseWriter::WriteLoadSites(const FixedPoints& fixed_points) {
+  // Evidence belongs to this full comparison. A subsequent manual
+  // replacement of a match must not inherit rows for its numeric id.
+  ABSL_RETURN_IF_ERROR(database_.Execute(
+      "CREATE TRIGGER clear_loadsite AFTER DELETE ON function BEGIN "
+      "DELETE FROM loadsite WHERE functionid=OLD.id; END"));
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement load,
+      database_.Statement("INSERT INTO loadsite SELECT id,?,?,?,?,? "
+                          "FROM function WHERE address1=? AND address2=?"));
+  for (const auto& pair : fixed_points) {
+    const auto& primary = *pair.GetPrimary();
+    const auto& secondary = *pair.GetSecondary();
+    // Equal own code can score 1.0 even when a fragment has changed.
+    if (pair.GetSimilarity() >= 1.0 &&
+        primary.GetHashWithInlinedCallees() == secondary.GetHashWithInlinedCallees()) {
+      continue;
+    }
+    // A target of zero leaves the base to whoever reads the row: this graph
+    // checked the bytes, owners and expansions but could not follow the base.
+    for (const auto& site : primary.GetDifferingLoadSites(
+             secondary, /*include_untraced=*/true)) {
+      ABSL_RETURN_IF_ERROR(load.BindInt(site.difference)
+                               .BindInt(site.side)
+                               .BindInt64(site.address)
+                               .BindInt64(site.word)
+                               .BindInt64(site.target)
+                               .BindInt64(primary.GetEntryPointAddress())
+                               .BindInt64(secondary.GetEntryPointAddress())
+                               .Execute());
+      load.Reset();
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
                                    const CallGraph& call_graph2,
                                    const FlowGraphs& flow_graphs1,
@@ -572,6 +696,14 @@ absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
                                            fixed_points));
         ABSL_RETURN_IF_ERROR(WriteAlgorithms());
         ABSL_RETURN_IF_ERROR(WriteMatches(fixed_points));
+        // A temporary visual diff may have loaded just the selected pair.
+        // Missing callees can hide differences in the expanded streams.
+        if (!is_temporary_) {
+          ABSL_RETURN_IF_ERROR(WriteLoadSites(fixed_points));
+        }
+        ABSL_RETURN_IF_ERROR(
+            WriteFunctionsComparedInPlace(flow_graphs1, flow_graphs2));
+        ABSL_RETURN_IF_ERROR(WriteMatchesDifferingInPlace(fixed_points));
         return absl::OkStatus();
       }();
       !status.ok()) {
@@ -871,16 +1003,29 @@ absl::Status DatabaseReader::Read(CallGraph& call_graph1,
       database_.Statement(
           "SELECT"
           " file1.filename AS filename1, file2.filename AS filename2,"
-          " similarity, confidence "
+          " similarity, confidence, file1.hash, file2.hash "
           "FROM metadata"
           " INNER JOIN file AS file1 ON file1.id = file1"
           " INNER JOIN file AS file2 ON file2.id = file2"));
   ABSL_RETURN_IF_ERROR(statement.Execute());
+  std::string primary_hash, secondary_hash;
   statement.Into(&primary_filename_)
       .Into(&secondary_filename_)
       .Into(&similarity_)
-      .Into(&confidence_);
+      .Into(&confidence_)
+      .Into(&primary_hash)
+      .Into(&secondary_hash);
   ABSL_RETURN_IF_ERROR(statement.Execute());
+
+  // Older IDA plugins could overwrite the first export with the second one.
+  // A self-diff may legitimately refer to one file on both sides.
+  if (primary_filename_ == secondary_filename_ &&
+      primary_hash != secondary_hash) {
+    return absl::FailedPreconditionError(absl::StrCat(
+        "Different executables share one BinExport file: ",
+        JoinPath(path_, primary_filename_ + ".BinExport"),
+        ". Compare the databases again and save the new results."));
+  }
 
   // Function matches
   ABSL_ASSIGN_OR_RETURN(

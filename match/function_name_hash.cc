@@ -14,12 +14,12 @@
 
 #include "third_party/zynamics/bindiff/match/function_name_hash.h"
 
-#include <string>
+#include <cstdint>
 
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
-#include "third_party/zynamics/binexport/util/hash.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 
 namespace security::bindiff {
 
@@ -28,30 +28,25 @@ bool MatchingStepName::FindFixedPoints(
     FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
     MatchingContext& context, MatchingSteps& matching_steps,
     const MatchingStepsFlowGraph& default_steps) {
-  FlowGraphIntMap flow_graphs_map_1;
-  FlowGraphIntMap flow_graphs_map_2;
-  GetUnmatchedFlowGraphsByNameHash(flow_graphs_1, flow_graphs_map_1);
-  GetUnmatchedFlowGraphsByNameHash(flow_graphs_2, flow_graphs_map_2);
-  return ::security::bindiff::FindFixedPoints(
-      primary_parent, secondary_parent, flow_graphs_map_1, flow_graphs_map_2,
-      &context, matching_steps, default_steps);
-}
-
-void MatchingStepName::GetUnmatchedFlowGraphsByNameHash(
-    const FlowGraphs& flow_graphs, FlowGraphIntMap& flow_graphs_map) {
-  flow_graphs_map.clear();
-  for (FlowGraph* graph : flow_graphs) {
-    // Don't call this, we need special logic here:
-    // isValidCandidate(graph))
-    // Match based on demangled name if that is available, fall back on
-    // raw name if not. We use the demangled name because that should be
-    // the same even if the code has been compiled with different compilers
-    // and thus different mangling schemes.
-    if (!graph->GetFixedPoint() && graph->HasRealName()) {
-      const std::string& name = graph->GetGoodName();
-      flow_graphs_map.emplace(GetSdbmHash(name), graph);
-    }
-  }
+  // Match on the demangled name where there is one, as it stays the same
+  // across compilers and their mangling schemes. Several symbols can demangle
+  // to the same text, and those are told apart by their raw names. The hash orders
+  // groups, but equality also requires the full canonical name.
+  return FindFixedPointsInGroups(
+      primary_parent, secondary_parent, flow_graphs_1, flow_graphs_2, context,
+      matching_steps, default_steps,
+      // IsValidCandidate() is left out on purpose: this is one of the few
+      // steps that can match functions without a body.
+      [](const FlowGraph* graph) {
+        return !graph->GetFixedPoint() && graph->HasRealName();
+      },
+      [](const FlowGraph& graph) { return GetStableHash(graph.GetNameKey()); },
+      [](const FlowGraph& graph) { return GetStableHash(graph.GetName()); },
+      // Functions without a name go on to the steps after this one.
+      /*forward_non_candidates=*/true,
+      // Copies of a name that differ in the number behind it and in their
+      // code: in the order the numbers were given in.
+      /*pair_rest_in_order=*/true);
 }
 
 }  // namespace security::bindiff

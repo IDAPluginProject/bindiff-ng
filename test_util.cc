@@ -41,7 +41,9 @@ void BinDiffEnvironment::SetUp() {
   config.Clear();
   for (const auto& [name, confidence] :
        std::initializer_list<std::pair<std::string, double>>{
+           {"function: hash matching (with callees)", 1.0},
            {"function: hash matching", 1.0},
+           {"function: hash matching (callees inlined)", 1.0},
            {"function: edges flowgraph MD index", 1.0},
            {"function: edges callgraph MD index", 0.9},
            {"function: MD index matching (flowgraph MD index, top down)", 0.9},
@@ -53,6 +55,7 @@ void BinDiffEnvironment::SetUp() {
            // {"function: edges proximity MD index", 0.7},
            {"function: relaxed MD index matching", 0.7},
            {"function: instruction count", 0.4},
+           {"function: code similarity", 0.6},
            {"function: address sequence", 0.4},
            {"function: string references", 0.7},
            {"function: loop count matching", 0.6},
@@ -140,6 +143,7 @@ std::unique_ptr<FlowGraph> FunctionBuilder::Build(CallGraph& call_graph,
   }
   FlowGraphPeer flow_graph_peer(*flow_graph);
   flow_graph_peer.set_byte_hash(byte_hash_);
+  flow_graph_peer.set_position_independent(position_independent_hash_);
   flow_graph_peer.set_string_references(string_references_);
 
   absl::flat_hash_map<std::string, Address> function_addresses;
@@ -261,6 +265,16 @@ std::unique_ptr<DiffBinary> DiffBinaryBuilder::Build(
   CallGraphPeer call_graph_peer(diff_binary->call_graph);
   call_graph_peer.Init();
   return diff_binary;
+}
+
+ScopedConfiguredStep::ScopedConfiguredStep(absl::string_view name) {
+  auto* step = config::Proto().add_function_matching();
+  step->set_name(std::string(name));
+  step->set_confidence(1.0);
+}
+
+ScopedConfiguredStep::~ScopedConfiguredStep() {
+  config::Proto().mutable_function_matching()->RemoveLast();
 }
 
 void BinDiffTest::SetUpBasicFunctions() {

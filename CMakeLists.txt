@@ -249,6 +249,8 @@ add_library(bindiff_shared STATIC
   match/function_call_graph_mdindex_relaxed.h
   match/function_call_sequence.cc
   match/function_call_sequence.h
+  match/function_code_similarity.cc
+  match/function_code_similarity.h
   match/function_feature.cc
   match/function_feature.h
   match/function_neighbour_assignment.cc
@@ -268,6 +270,8 @@ add_library(bindiff_shared STATIC
   match/function_prime.h
   match/function_string_refs.cc
   match/function_string_refs.h
+  position_independent.cc
+  position_independent.h
   match_colors.cc
   match_colors.h
   prime_signature.cc
@@ -359,6 +363,10 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
 
   add_executable(match_tests
     match/basic_block_instruction_count_test.cc
+    match/call_graph_test.cc
+    match/diff_test.cc
+    match/function_hash_test.cc
+    match/function_name_hash_test.cc
     match/function_neighbour_assignment_test.cc
   )
   target_link_libraries(match_tests
@@ -407,7 +415,11 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
   )
   gtest_discover_tests(writer_test)
 
-  add_executable(flow_graph_test flow_graph_test.cc)
+  add_executable(position_independent_test position_independent_test.cc)
+  target_link_libraries(position_independent_test bindiff_test_base bindiff_shared)
+  gtest_discover_tests(position_independent_test)
+
+  add_executable(flow_graph_test flow_graph_test.cc flow_graph_position_test.cc)
   target_link_libraries(flow_graph_test
     absl::status_matchers
     bindiff_test_base

@@ -31,8 +31,8 @@ a plausible match into a misleading name.
 
 ## Get started
 
-- **For the workbench shown here**, install `bindiff-plugin-v8.2.1.zip` from
-  [v8.2.1](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.2.1)
+- **For the workbench shown here**, install `bindiff-plugin-v8.3.0.zip` from
+  [v8.3.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.3.0)
   with IDA's plugin manager or [build from source](#build-from-source).
   The release also provides CPython 3.10+ wheels for standalone use and
   platform-specific BinExport plugins.
@@ -135,7 +135,9 @@ The fork changes three decisions in that process.
    function has a much stronger claim on one candidate.
 
 You can change the matching steps and [raise the limits for large functions](python/README.md#large-function-bodies)
-before loading the exports.
+before loading the exports. To try callee-aware hashes and AArch64 code
+similarity, pass `--config=docs/callee-matching.json`. See the
+[matching notes](docs/callee-matching.md) for fixture results and limitations.
 
 ### What changed on the bundled fixtures
 

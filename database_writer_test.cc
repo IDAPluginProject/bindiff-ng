@@ -14,6 +14,10 @@
 
 #include "third_party/zynamics/bindiff/database_writer.h"
 
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "third_party/absl/status/status_matchers.h"
@@ -21,6 +25,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/sqlite.h"
 #include "third_party/zynamics/bindiff/test_util.h"
+#include "third_party/zynamics/binexport/binexport2.pb.h"
 #include "third_party/zynamics/binexport/testing.h"
 
 namespace security::bindiff {
@@ -37,6 +42,64 @@ class DatabaseWriterTest : public BinDiffTest {
     SetUpBasicFunctionMatch();
   }
 };
+
+TEST(ReaderIndexesTest, EditingOtherMatchesPreservesIndexedAddresses) {
+  FlowGraphInfos graphs;
+  FixedPointInfos matches;
+  FixedPointInfo retained;
+  retained.primary = 100;
+  const auto graph_address = reinterpret_cast<uintptr_t>(&graphs[100]);
+  const auto match_address =
+      reinterpret_cast<uintptr_t>(&*matches.insert(retained).first);
+  for (Address address = 0; address < 100; ++address) {
+    graphs[address].address = address;
+    FixedPointInfo info;
+    info.primary = address;
+    matches.insert(info);
+  }
+  graphs.erase(0);
+  matches.erase(matches.begin());
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(&graphs.at(100)), graph_address);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(&*matches.find(retained)),
+            match_address);
+}
+
+TEST_F(DatabaseWriterTest, SharedExportNameRequiresMatchingExecutable) {
+  const std::string db_path = GetTestTempPath("./shared_export.sqlite");
+  ABSL_ASSERT_OK_AND_ASSIGN(auto writer, DatabaseWriter::Create(db_path));
+  ASSERT_THAT(writer->Write(primary_->call_graph, primary_->call_graph,
+                            primary_->flow_graphs, primary_->flow_graphs, {}),
+              IsOk());
+  ABSL_ASSERT_OK_AND_ASSIGN(auto database, SqliteDatabase::Connect(db_path));
+  ASSERT_THAT(
+      database.Execute("UPDATE file SET filename='shared_export', hash='same'"),
+      IsOk());
+
+  // A self-diff legitimately needs just one export.
+  BinExport2 proto;
+  proto.mutable_meta_information()->set_executable_id("same");
+  proto.mutable_call_graph()->add_vertex()->set_address(0x10000);
+  const auto export_path = GetTestTempPath("shared_export.BinExport");
+  {
+    std::ofstream output(export_path, std::ios::binary);
+    ASSERT_TRUE(proto.SerializeToOstream(&output));
+  }
+  auto read = [&] {
+    CallGraph left, right;
+    FlowGraphInfos first, second;
+    FixedPointInfos pairs;
+    DatabaseReader reader(database, db_path, "");
+    return reader.Read(left, right, first, second, pairs);
+  };
+  EXPECT_THAT(read(), IsOk());
+  ASSERT_THAT(database.Execute("UPDATE file SET hash='different' WHERE id=2"),
+              IsOk());
+  const auto status = read();
+  EXPECT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_THAT(std::string(status.message()),
+              ::testing::HasSubstr("shared_export"));
+  std::remove(export_path.c_str());
+}
 
 TEST_F(DatabaseWriterTest, SimpleDatabaseCreation) {
   const std::string db_path = GetTestTempPath("test_database_writer_1.sqlite");
