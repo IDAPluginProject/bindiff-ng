@@ -24,9 +24,15 @@ that found it, what the change flags mean, and the buttons for the actions
 that apply to a single match. It is a second dock, so it can sit beside the
 table or be closed.
 
+## About BinDiff-NG
+
+Click **?** next to the gear for project links and credits. **Copy versions**
+copies the plugin, Python package, IDA, Python, Qt and platform versions for
+an issue report. It leaves database paths and input names out.
+
 ## Matching algorithms
 
-These controls are available in the source checkout after v8.3.0. Open
+Open
 **⚙ → Matching algorithms…** on the run strip and choose a preset.
 
 - **Default** uses the engine’s built-in order and confidence weights.

@@ -31,8 +31,8 @@ a plausible match into a misleading name.
 
 ## Get started
 
-- **For the workbench shown here**, install `bindiff-plugin-v8.3.0.zip` from
-  [v8.3.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.3.0)
+- **For the workbench shown here**, install `bindiff-plugin-v8.4.0.zip` from
+  [v8.4.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.4.0)
   with IDA's plugin manager or [build from source](#build-from-source).
   The release also provides CPython 3.10+ wheels for standalone use and
   platform-specific BinExport plugins.
@@ -47,7 +47,7 @@ a plausible match into a misleading name.
 
 ### Choose matching algorithms
 
-In a source checkout newer than v8.3.0, open **⚙ → Matching algorithms…**
+Open **⚙ → Matching algorithms…**
 to choose **Default**, **Experimental** or **Custom**. Click **OK** to save
 your selection for both **Compare** and **Compare again**. The plugin keeps
 [matching settings](python/ida_plugin/README.md#matching-algorithms) in
@@ -61,6 +61,10 @@ high-confidence steps that use callees. Selecting a row explains what it
 needs and where it can mislead. Sorting changes only the view. The
 [statistics guide](python/ida_plugin/README.md#reading-the-open-result)
 explains how match shares and nested calls are counted.
+
+![Algorithm browser in IDA sorted by time spent matching](docs/images/algorithm-browser.png)
+
+Click **?** beside the gear for [project links, credits and version information](docs/images/about.png).
 
 ### Review a match
 

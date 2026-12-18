@@ -69,7 +69,7 @@ if IDA_AVAILABLE:
     import ida_nalt
 
 PLUGIN_NAME = "BinDiff"
-PLUGIN_VERSION = "8.3.0"
+PLUGIN_VERSION = "8.4.0"
 PLUGIN_HOTKEY = "Ctrl-6"
 PLUGIN_COMMENT = "Structural comparison of executable objects"
 PLUGIN_HELP = "Load a .BinDiff result file and browse the matches"
@@ -219,6 +219,7 @@ if IDA_AVAILABLE:
                 "cancel": self._cancel,
                 "browse": self._browse,
                 "configure": self._configure,
+                "about": self._about,
                 "save": self._save,
                 "close": self._close,
                 "unmatch": self._unmatch,
@@ -1582,6 +1583,11 @@ if IDA_AVAILABLE:
                 return
             self._report(f"opened {path} ({meta.matched} matches)")
             self._the_workbench().show_scope("matches")
+
+        def _about(self, parent) -> None:
+            from ida_plugin.about import show_about
+
+            show_about(parent, PLUGIN_VERSION)
 
         def _configure(self) -> None:
             if not self._allowed(actions.CONFIGURE):
