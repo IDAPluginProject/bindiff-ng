@@ -859,14 +859,28 @@ if IDA_AVAILABLE:
         """Edit ordered matching lists without changing the engine until OK."""
 
         def __init__(self, config: dict, on_apply: Callable[[dict], None],
-                     parent=None, *, preset=None, custom=None) -> None:
+                     parent=None, *, preset=None, custom=None, stats=None) -> None:
             super().__init__(parent)
-            from bindiff.matching import catalog, identify_preset
+            from bindiff.matching import catalog, identify_preset, preset_config
+            from ida_plugin.algorithm_info import describe
 
             self.setWindowTitle("BinDiff — Matching algorithms")
-            self.resize(740, 620)
+            self.resize(1150, 790)
             self._on_apply = on_apply
             self._catalog = catalog()
+            self._stats = stats or {}
+            self._info = {s["name"]: describe(s["name"])
+                          for steps in self._catalog.values() for s in steps}
+            self._defaults = {step["name"]: (i, step["confidence"])
+                              for steps in preset_config("Default").values()
+                              for i, step in enumerate(steps, 1)}
+            self._experimental = {step["name"]
+                                  for steps in preset_config("Experimental").values()
+                                  for step in steps}
+            self._ranges = {}
+            self._metric = "confidence"
+            self._sorts = {}
+            self._rows = {}
             self.custom_config = custom
             self.preset_name = preset or identify_preset(config)
 
@@ -882,7 +896,10 @@ if IDA_AVAILABLE:
             header.addWidget(self._description, 1)
 
             self._search = QtWidgets.QLineEdit()
-            self._search.setPlaceholderText("Search algorithms in both tabs…")
+            self._search.setPlaceholderText("Search algorithms or try enabled:true confidence:>=0.9 callee")
+            self._search.setToolTip(
+                "Search names and descriptions. Combine filters such as "
+                "preset:Experimental matches:>0 time:1..5 changed:true")
             self._search.setClearButtonEnabled(True)
             self._search.setAccessibleName("Search algorithms")
             self._status = QtWidgets.QComboBox()
@@ -891,6 +908,50 @@ if IDA_AVAILABLE:
             filters = QtWidgets.QHBoxLayout()
             filters.addWidget(self._search, 1)
             filters.addWidget(self._status)
+            self._origin = QtWidgets.QComboBox()
+            self._origin.addItems(["All presets", "Default", "Experimental", "Custom"])
+            self._origin.setToolTip("First preset containing a step. Custom includes optional steps.")
+            filters.addWidget(self._origin)
+            self._category = QtWidgets.QToolButton()
+            self._category.setMinimumWidth(132)
+            menu = QtWidgets.QMenu(self._category)
+            self._category.setMenu(menu)
+            button = QtWidgets.QToolButton
+            self._category.setPopupMode(getattr(button, "ToolButtonPopupMode", button).InstantPopup)
+            self._categories = {}
+            for category in sorted({info["category"] for info in self._info.values()}):
+                action = menu.addAction(category)
+                action.setCheckable(True)
+                self._categories[category] = action
+                action.toggled.connect(self._filter_rows)
+            filters.addWidget(self._category)
+            self._changed = QtWidgets.QCheckBox("Changed only")
+            self._changed.setToolTip("Show differences from the Default preset")
+            filters.addWidget(self._changed)
+            self._clear = QtWidgets.QPushButton("Clear filters")
+            self._clear.setAutoDefault(False)
+            self._clear.clicked.connect(self._reset_filters)
+            filters.addWidget(self._clear)
+
+            ranges = QtWidgets.QHBoxLayout()
+            self._metrics = QtWidgets.QComboBox()
+            for field, title in self._columns:
+                if field in ("confidence", "priority", "matches", "time", "share", "calls"):
+                    self._metrics.addItem(title, field)
+            ranges.addWidget(self._metrics)
+            self._minimum = QtWidgets.QLineEdit()
+            self._maximum = QtWidgets.QLineEdit()
+            for edit, label in ((self._minimum, "Minimum"), (self._maximum, "Maximum")):
+                edit.setMaximumWidth(100)
+                edit.setPlaceholderText(label)
+                edit.setAccessibleName(label)
+                ranges.addWidget(edit)
+                edit.textChanged.connect(self._range_changed)
+            self._range_note = QtWidgets.QLabel()
+            self._range_note.setWordWrap(True)
+            ranges.addWidget(self._range_note, 1)
+            self._metrics.currentIndexChanged.connect(self._choose_metric)
+
             self._empty = QtWidgets.QLabel("No matching algorithms on this tab.")
 
             self._tabs = QtWidgets.QTabWidget()
@@ -900,6 +961,10 @@ if IDA_AVAILABLE:
             self._tabs.addTab(self._basic_block_list, "Basic blocks")
 
             actions = QtWidgets.QHBoxLayout()
+            self._order = QtWidgets.QPushButton("Priority order")
+            self._order.setAutoDefault(False)
+            self._order.clicked.connect(self._reset_order)
+            actions.addWidget(self._order)
             self._up = QtWidgets.QPushButton("Move up")
             self._down = QtWidgets.QPushButton("Move down")
             for button in (self._up, self._down):
@@ -910,9 +975,17 @@ if IDA_AVAILABLE:
             self._tabs.currentChanged.connect(self._update_controls)
             self._search.textChanged.connect(self._filter_rows)
             self._status.currentTextChanged.connect(self._filter_rows)
+            self._origin.currentIndexChanged.connect(self._filter_rows)
+            self._changed.toggled.connect(self._filter_rows)
+            self._other = QtWidgets.QLabel()
+            self._other.setTextFormat(getattr(Qt, "TextFormat", Qt).PlainText)
+            self._other.setWordWrap(True)
+            self._details = QtWidgets.QTextBrowser()
+            self._details.setAccessibleName("Algorithm details")
+            self._details.setMinimumHeight(108)
             note = QtWidgets.QLabel(
-                "Checked rows run in order. Double-click a confidence to edit "
-                "its weight (0–1). Changes apply to the next comparison.")
+                "Bold names differ from Default. Double-click confidence to edit. "
+                "Sorting never changes execution priority.")
             note.setWordWrap(True)
             actions.addWidget(note, 1)
 
@@ -927,7 +1000,13 @@ if IDA_AVAILABLE:
             layout = QtWidgets.QVBoxLayout(self)
             layout.addLayout(header)
             layout.addLayout(filters)
-            layout.addWidget(self._tabs, 1)
+            layout.addLayout(ranges)
+            splitter = QtWidgets.QSplitter(getattr(Qt, "Orientation", Qt).Vertical)
+            splitter.addWidget(self._tabs)
+            splitter.addWidget(self._details)
+            splitter.setSizes([420, 150])
+            layout.addWidget(splitter, 1)
+            layout.addWidget(self._other)
             layout.addWidget(self._empty)
             layout.addLayout(actions)
             layout.addWidget(buttons)
@@ -941,19 +1020,95 @@ if IDA_AVAILABLE:
                 return
             super().keyPressEvent(event)
 
+        _columns = (("name", "Algorithm"), ("confidence", "Confidence"),
+                    ("priority", "Priority"), ("category", "Category"),
+                    ("preset", "Preset"), ("matches", "Matches"),
+                    ("time", "Time (ms)"), ("share", "Share (%)"), ("calls", "Calls"))
+
         def _build_list(self) -> QtWidgets.QTableWidget:
-            table = QtWidgets.QTableWidget(0, 2)
-            table.setHorizontalHeaderLabels(["Algorithm", "Confidence"])
+            table = QtWidgets.QTableWidget(0, len(self._columns))
+            table.setHorizontalHeaderLabels([title for _, title in self._columns])
             table.setSelectionBehavior(_select_rows())
             view = QtWidgets.QAbstractItemView
             table.setSelectionMode(getattr(view, "SelectionMode", view).SingleSelection)
-            header = QtWidgets.QHeaderView
-            resize = getattr(header, "ResizeMode", header)
-            table.horizontalHeader().setSectionResizeMode(0, resize.Stretch)
-            table.horizontalHeader().setSectionResizeMode(1, resize.ResizeToContents)
+            table.verticalHeader().hide()
+            header = table.horizontalHeader()
+            _set_interactive(header)
+            header.moveSection(2, 0)
+            header.moveSection(2, 3)
+            for i, width in enumerate((345, 106, 76, 106, 106, 78, 90, 86, 68)):
+                table.setColumnWidth(i, width)
+            for column, tip in (
+                (2, "Execution priority for enabled steps"),
+                (4, "First preset that includes this step"),
+                (5, "Matches credited to this algorithm in the open result"),
+                (6, "Exclusive elapsed milliseconds, excluding nested matchers"),
+                (7, "Percentage of all matches at this level, including manual matches"),
+                (8, "Number of matcher invocations in the open result"),
+            ):
+                table.horizontalHeaderItem(column).setToolTip(tip)
+            header.setSectionsClickable(True)
+            header.sectionClicked.connect(lambda col: self._sort(table, col))
             table.itemChanged.connect(self._edited)
             table.currentCellChanged.connect(self._update_controls)
             return table
+
+        def _sort(self, table, column):
+            previous, descending = self._sorts.get(table, (None, False))
+            self._sorts[table] = (column, previous == column and not descending)
+            self._sort_view(table)
+            self._update_controls()
+
+        def _reset_order(self):
+            table = self._tabs.currentWidget()
+            self._sorts.pop(table, None)
+            self._sort_view(table)
+            self._update_controls()
+
+        def _sort_view(self, table):
+            # Vertical header sections control display order only. Logical
+            # row indices remain the sole execution order for edits and saves.
+            rows = self._rows[table]
+            order = list(range(len(rows)))
+            if table in self._sorts:
+                column, descending = self._sorts[table]
+                key = self._columns[column][0]
+                known = [i for i in order if rows[i].get(key) is not None]
+                known.sort(key=lambda i: rows[i][key], reverse=descending)
+                order = known + [i for i in order if rows[i].get(key) is None]
+                _show_sort(table.horizontalHeader(), column, descending)
+            else:
+                table.horizontalHeader().setSortIndicatorShown(False)
+            header = table.verticalHeader()
+            for pos, logical in enumerate(order):
+                header.moveSection(header.visualIndex(logical), pos)
+
+        def _choose_metric(self):
+            self._metric = self._metrics.currentData()
+            values = self._ranges.get(self._metric, ("", ""))
+            for edit, value in zip((self._minimum, self._maximum), values):
+                edit.blockSignals(True)
+                edit.setText(value)
+                edit.blockSignals(False)
+            self._filter_rows()
+
+        def _range_changed(self):
+            bounds = (self._minimum.text().strip(), self._maximum.text().strip())
+            if any(bounds):
+                self._ranges[self._metric] = bounds
+            else:
+                self._ranges.pop(self._metric, None)
+            self._filter_rows()
+
+        def _reset_filters(self):
+            self._search.clear()
+            self._origin.setCurrentIndex(0)
+            self._status.setCurrentIndex(0)
+            self._changed.setChecked(False)
+            for action in self._categories.values():
+                action.setChecked(False)
+            self._ranges.clear()
+            self._choose_metric()
 
         def _populate(self, config: dict) -> None:
             flags = getattr(Qt, "ItemFlag", Qt)
@@ -980,39 +1135,164 @@ if IDA_AVAILABLE:
                 table.setCurrentCell(0, 0)
                 table.scrollToTop()
                 table.blockSignals(False)
+                self._render_rows(table)
             self._filter_rows()
 
-        def _filter_rows(self) -> None:
-            # Hide rows in place. Saving still walks every row in priority order.
-            words = self._search.text().casefold().split()
-            status = self._status.currentText()
+        def _read_rows(self, table):
+            from ida_plugin.algorithm_info import describe
+
             checked = getattr(Qt, "CheckState", Qt).Checked
+            # Compare the relative order of common steps. Inserting a new
+            # matcher must not highlight every default that follows it.
+            common = [table.item(i, 0).text() for i in range(table.rowCount())
+                      if table.item(i, 0).checkState() == checked
+                      and table.item(i, 0).text() in self._defaults]
+            original = sorted(common, key=lambda key: self._defaults[key][0])
+            moved = {a for a, b in zip(common, original) if a != b}
+            rows = []
+            priority = 0
+            for i in range(table.rowCount()):
+                item = table.item(i, 0)
+                name = item.text()
+                enabled = item.checkState() == checked
+                priority += int(enabled)
+                try:
+                    weight = float(table.item(i, 1).text())
+                    if not 0 <= weight <= 1:
+                        weight = None
+                except ValueError:
+                    weight = None
+                default = self._defaults.get(name)
+                changed = (enabled != bool(default) or name in moved
+                           or (enabled and default is not None and weight != default[1]))
+                preset = ("Default" if default else
+                          "Experimental" if name in self._experimental else "Custom")
+                if name not in self._info:
+                    self._info[name] = describe(name)
+                row = dict(self._info[name], name=name, enabled=enabled,
+                           priority=priority if enabled else None, confidence=weight,
+                           preset=preset, changed=changed)
+                row.update(self._stats.get(name, {}))
+                rows.append(row)
+            return rows
+
+        @staticmethod
+        def _format(key, value):
+            if value is None:
+                return "—"
+            if key == "time":
+                return "<0.001" if 0 < value < .001 else f"{value:,.3f}"
+            if key == "share":
+                return f"{value:.2f}"
+            return str(value)
+
+        def _render_rows(self, table):
+            flags = getattr(Qt, "ItemFlag", Qt)
+            rows = self._read_rows(table)
+            self._rows[table] = rows
+            table.blockSignals(True)
+            for index, row in enumerate(rows):
+                item = table.item(index, 0)
+                font = item.font()
+                font.setBold(row["changed"])
+                item.setFont(font)
+                item.setToolTip(row["name"] + "\n" + row["description"])
+                for col, (field, _) in enumerate(self._columns[2:], 2):
+                    cell = QtWidgets.QTableWidgetItem(self._format(field, row.get(field)))
+                    cell.setFlags(cell.flags() & ~flags.ItemIsEditable)
+                    if field not in ("category", "preset"):
+                        align = getattr(Qt, "AlignmentFlag", Qt)
+                        cell.setTextAlignment(align.AlignRight | align.AlignVCenter)
+                    table.setItem(index, col, cell)
+            table.blockSignals(False)
+            self._sort_view(table)
+
+        def _filter_rows(self) -> None:
+            import math
+            from ida_plugin.algorithm_info import matches_query
+
+            query = self._search.text().strip()
+            categories = [name for name, action in self._categories.items() if action.isChecked()]
+            self._category.setText(f"Categories ({len(categories)})" if categories else "Categories")
+            self._category.setToolTip(", ".join(categories) or "Select one or more categories")
+            origin = self._origin.currentText() if self._origin.currentIndex() else None
+            status = self._status.currentText() if self._status.currentIndex() else None
+            changed = self._changed.isChecked()
+            self._filtered = bool(query or categories or status or origin or changed or self._ranges)
+            bounds = {}
+            ranges = []
+            for key, (lo, hi) in self._ranges.items():
+                try:
+                    lower = float(lo) if lo else -math.inf
+                    upper = float(hi) if hi else math.inf
+                    if not lower <= upper:
+                        raise ValueError
+                except ValueError:
+                    self._range_note.setText(f"Enter a valid range for {key}.")
+                    bounds[key] = (1, 0)
+                    break
+                bounds[key] = (lower, upper)
+                ranges.append(f"{key} {lower:g}–{upper:g}")
+            else:
+                self._range_note.setText("   •   ".join(ranges) or (
+                    "Counts and timings reflect the open result. A dash means unavailable."
+                    if self._stats else "Open a comparison to see match counts and timings."))
             for index, label in enumerate(("Functions", "Basic blocks")):
                 table = self._tabs.widget(index)
                 visible = []
-                for row in range(table.rowCount()):
-                    item = table.item(row, 0)
-                    name = item.text().casefold()
-                    state = "Enabled" if item.checkState() == checked else "Disabled"
-                    show = (status == "All" or state == status) and all(
-                        word in name for word in words)
-                    table.setRowHidden(row, not show)
+                for i, row in enumerate(self._rows[table]):
+                    show = ((not status or row["enabled"] == (status == "Enabled"))
+                            and (not origin or row["preset"] == origin)
+                            and (not categories or row["category"] in categories)
+                            and (not changed or row["changed"])
+                            and all(row.get(key) is not None and lo <= row[key] <= hi
+                                    for key, (lo, hi) in bounds.items())
+                            and (not query or matches_query(query, row)))
+                    table.setRowHidden(i, not show)
                     if show:
-                        visible.append(row)
+                        visible.append(i)
                 if table.currentRow() not in visible:
-                    table.setCurrentCell(visible[0] if visible else -1, 0)
+                    first = min(visible, key=table.visualRow, default=-1)
+                    table.setCurrentCell(first, 0)
                 self._tabs.setTabText(index, f"{label} ({len(visible)})")
             self._update_controls()
 
         def _update_controls(self) -> None:
+            from html import escape
+
             table = self._tabs.currentWidget()
             row = table.currentRow()
-            filtered = bool(self._search.text().strip()) or self._status.currentIndex() != 0
+            sorted_view = table in self._sorts
+            self._order.setEnabled(sorted_view)
             self._empty.setVisible(row < 0)
+            can_move = not sorted_view and not self._filtered
             for button in (self._up, self._down):
-                button.setToolTip("Clear filters to reorder algorithms." if filtered else "")
-            self._up.setEnabled(not filtered and row > 0)
-            self._down.setEnabled(not filtered and 0 <= row < table.rowCount() - 1)
+                button.setToolTip("" if can_move else "Clear filters and restore Priority order to move rows.")
+            self._up.setEnabled(can_move and row > 0)
+            self._down.setEnabled(can_move and 0 <= row < table.rowCount() - 1)
+            prefix = "function:" if table is self._function_list else "basicblock:"
+            names = {entry["name"] for entry in self._rows[table]}
+            more = []
+            for name, stats in self._stats.items():
+                if name.casefold().startswith(prefix) and name not in names:
+                    detail = self._format("share", stats["share"]) + "%"
+                    if stats.get("time") is not None:
+                        detail += f", {self._format('time', stats['time'])} ms"
+                    if stats.get("calls") is not None:
+                        detail += f", {stats['calls']:,} calls"
+                    more.append(f"{name.split(':', 1)[1].strip()}  {stats['matches']} ({detail})")
+            self._other.setText("Other matches in result    " + "    •    ".join(more))
+            self._other.setVisible(bool(more))
+            if row < 0:
+                self._details.clear()
+            else:
+                info = self._rows[table][row]
+                fields = [("Use when", "usage"), ("Requirements", "requirements"),
+                          ("Architecture", "architecture"), ("Limitations", "limitations")]
+                self._details.setHtml(
+                    f"<b>{escape(info['name'])}</b> &nbsp; {escape(info['description'])}<br>"
+                    + "<br>".join(f"<b>{label}</b> &nbsp; {escape(info[key])}"
+                                  for label, key in fields))
             self._description.setText({
                 "Default": "Standard matching order and confidence weights.",
                 "Experimental": "Adds callee-aware hashes, AArch64 inlining "
@@ -1035,9 +1315,10 @@ if IDA_AVAILABLE:
             table.blockSignals(False)
             self._edited()
 
-        def _edited(self) -> None:
+        def _edited(self, item=None) -> None:
             self.preset_name = "Custom"
             self._preset.setCurrentText("Custom")
+            self._render_rows(item.tableWidget() if item is not None else self._tabs.currentWidget())
             self._filter_rows()
 
         def _switch(self, name: str) -> None:

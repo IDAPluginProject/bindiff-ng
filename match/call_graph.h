@@ -234,9 +234,9 @@ bool FindFixedPoints(const FlowGraph* primary_parent,
         for (; range_2.first != range_2.second; ++range_2.first) {
           CHECK(flow_graphs_2.emplace(range_2.first->second).second);
         }
-        fix_points_discovered |= drill_down_step->FindFixedPoints(
-            primary_parent, secondary_parent, flow_graphs_1, flow_graphs_2,
-            *context, matching_steps, default_steps);
+        fix_points_discovered |= context->timer_.Run(
+            drill_down_step, primary_parent, secondary_parent, flow_graphs_1,
+            flow_graphs_2, *context, matching_steps, default_steps);
         matching_steps.push_front(drill_down_step);
       }
       flow_graphs_map_1.erase(key);

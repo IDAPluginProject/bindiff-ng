@@ -61,6 +61,7 @@ std::string CallGraph::GetFilename() const {
 }
 
 void CallGraph::Reset() {
+  runtimes_.clear();
   graph_.clear();
   md_index_ = 0.0;
   exe_filename_ = "";

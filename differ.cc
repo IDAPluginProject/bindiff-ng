@@ -270,8 +270,8 @@ void Diff(MatchingContext* absl_nonnull context,
       }
       context->pair_ties_ = pair_ties;
       matching_steps = matching_steps_for_current_level;
-      step->FindFixedPoints(
-          nullptr /* primary_parent */, nullptr /* secondary_parent */,
+      context->timer_.Run(
+          step, nullptr /* primary_parent */, nullptr /* secondary_parent */,
           context->primary_flow_graphs_, context->secondary_flow_graphs_,
           *context, matching_steps, basic_block_steps);
       matching_steps = matching_steps_for_current_level;
@@ -300,8 +300,8 @@ void Diff(MatchingContext* absl_nonnull context,
                                fixed_point.GetSecondary()->GetCallGraphVertex(),
                                &secondary_children);
           if (!primary_children.empty() && !secondary_children.empty()) {
-            more_fixed_points_discovered |= step->FindFixedPoints(
-                fixed_point.GetPrimary(), fixed_point.GetSecondary(),
+            more_fixed_points_discovered |= context->timer_.Run(
+                step, fixed_point.GetPrimary(), fixed_point.GetSecondary(),
                 primary_children, secondary_children, *context, matching_steps,
                 basic_block_steps);
           }
@@ -318,7 +318,8 @@ void Diff(MatchingContext* absl_nonnull context,
                               fixed_point.GetSecondary()->GetCallGraphVertex(),
                               &secondary_parents);
           if (!primary_parents.empty() && !secondary_parents.empty()) {
-            more_fixed_points_discovered |= step->FindFixedPoints(
+            more_fixed_points_discovered |= context->timer_.Run(
+                step,
                 // Here the matched functions are callees, not callers.
                 /*primary_parent=*/nullptr, /*secondary_parent=*/nullptr,
                 primary_parents, secondary_parents, *context, matching_steps,
@@ -362,10 +363,10 @@ void Diff(MatchingContext* absl_nonnull context,
                               &secondary_parents);
           if (!primary_parents.empty() && !secondary_parents.empty()) {
             MatchingSteps steps = {same_code_step};
-            same_code_step->FindFixedPoints(
-                fixed_point->GetPrimary(), fixed_point->GetSecondary(),
-                primary_parents, secondary_parents, *context, steps,
-                basic_block_steps);
+            context->timer_.Run(same_code_step, fixed_point->GetPrimary(),
+                                fixed_point->GetSecondary(), primary_parents,
+                                secondary_parents, *context, steps,
+                                basic_block_steps);
           }
         }
       }
@@ -376,6 +377,7 @@ void Diff(MatchingContext* absl_nonnull context,
   // Runs even when cancelled: the change flags are what make the matches found
   // so far readable, and leaving them unset would hand back a result that
   // claims every pair is unchanged.
+  context->primary_call_graph_.set_algorithm_runtimes(context->timer_.Take());
   ClassifyChanges(context);
 }
 

@@ -179,9 +179,9 @@ bool FindFixedPointsEdge(const FlowGraph* primary_parent,
                         &flow_graphs_1) &&
           GetFlowGraphs(context->secondary_call_graph_, edges2_it,
                         next_edge2_it, &flow_graphs_2)) {
-        fixed_points_discovered |= step->FindFixedPoints(
-            primary_parent, secondary_parent, flow_graphs_1, flow_graphs_2,
-            *context, *matching_steps, default_steps);
+        fixed_points_discovered |= context->timer_.Run(
+            step, primary_parent, secondary_parent, flow_graphs_1,
+            flow_graphs_2, *context, *matching_steps, default_steps);
         matching_steps->push_front(step);
       }
     }
@@ -348,9 +348,9 @@ bool FindFixedPointsInGroups(
       MatchingStep* drill_down_step = matching_steps.front();
       FlowGraphs drill_down_1(primary.begin(), primary.end());
       FlowGraphs drill_down_2(secondary.begin(), secondary.end());
-      discovered |= drill_down_step->FindFixedPoints(
-          primary_parent, secondary_parent, drill_down_1, drill_down_2,
-          context, matching_steps, default_steps);
+      discovered |= context.timer_.Run(
+          drill_down_step, primary_parent, secondary_parent, drill_down_1,
+          drill_down_2, context, matching_steps, default_steps);
       matching_steps.push_front(drill_down_step);
     }
     // Identical raw bytes can contain relative references to different
@@ -403,9 +403,9 @@ bool FindFixedPointsInGroups(
     }
     if (!rest_1.empty() && !rest_2.empty()) {
       MatchingStep* next_step = matching_steps.front();
-      discovered |= next_step->FindFixedPoints(
-          primary_parent, secondary_parent, rest_1, rest_2, context,
-          matching_steps, default_steps);
+      discovered |= context.timer_.Run(next_step, primary_parent,
+                                       secondary_parent, rest_1, rest_2,
+                                       context, matching_steps, default_steps);
       matching_steps.push_front(next_step);
     }
   }
@@ -471,6 +471,8 @@ bool CallTargetsArePlausible(const FlowGraph* primary,
 bool FindCallReferenceFixedPoints(FixedPoint* fixed_point,
                                   MatchingContext* context,
                                   const MatchingStepsFlowGraph& default_steps) {
+  MatchingTimer<>::Scope references(context->timer_,
+                                    MatchingStep::kFunctionCallReferenceName);
   bool fixed_points_discovered = false;
   const FlowGraph& primary = *fixed_point->GetPrimary();
   const FlowGraph& secondary = *fixed_point->GetSecondary();

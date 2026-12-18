@@ -246,9 +246,9 @@ bool MatchingStepCodeSimilarity::FindFixedPoints(
         &flow_graphs_1 != &context.primary_flow_graphs_;
     if (handed_a_group && !rest_1.empty() && !rest_2.empty()) {
       MatchingStep* next_step = matching_steps.front();
-      discovered |= next_step->FindFixedPoints(
-          primary_parent, secondary_parent, rest_1, rest_2, context,
-          matching_steps, default_steps);
+      discovered |= context.timer_.Run(next_step, primary_parent,
+                                       secondary_parent, rest_1, rest_2,
+                                       context, matching_steps, default_steps);
       matching_steps.push_front(next_step);
     }
   }

@@ -159,3 +159,77 @@ def test_status_filter_tracks_presets_and_edits(ui):
     dialog._apply()
     assert len(applied[0]["function_matching"]) == 21
     assert applied[0]["basic_block_matching"] == ui.defaults["basic_block_matching"]
+
+
+def test_display_sort_never_changes_execution_order(ui):
+    names = [s["name"] for s in ui.defaults["function_matching"]]
+    stats = {names[0]: dict(matches=2, time=12, share=20, calls=4),
+             names[1]: dict(matches=8, time=2, share=80, calls=1),
+             "function: manual": dict(matches=1, time=None, share=10, calls=None)}
+    dialog = ui.dialog(ui.defaults, lambda _: None, stats=stats)
+    table = dialog._function_list
+    before = dialog._changes()
+    assert "manual" in dialog._other.text()
+    assert table.item(2, 6).text() == "—"
+    table.horizontalHeader().sectionClicked.emit(6)
+    assert table.verticalHeader().logicalIndex(0) == 1
+    assert not dialog._down.isEnabled()
+    assert dialog._changes() == before
+    assert dialog.preset_name == "Default"
+    table.item(1, 1).setText("0.45")
+    assert table.item(1, 0).font().bold()
+    assert dialog._changes()["function_matching"][1]["confidence"] == 0.45
+    assert [s["name"] for s in dialog._changes()["function_matching"]] == names
+    dialog._order.click()
+    assert table.verticalHeader().logicalIndex(0) == 0
+    assert dialog._down.isEnabled()
+
+
+def test_compound_column_filters_and_details(ui):
+    dialog = ui.dialog(ui.defaults, lambda _: None)
+    table = dialog._function_list
+    dialog._origin.setCurrentText("Experimental")
+    assert len(visible_rows(table)) == 3
+    assert [i for i in range(table.rowCount()) if table.item(i, 0).font().bold()] == []
+    dialog._minimum.setText("0.9")
+    assert len(visible_rows(table)) == 2
+    dialog._maximum.setText("0.93")
+    assert not visible_rows(table)
+    dialog._clear.click()
+    assert len(visible_rows(table)) == table.rowCount()
+    categories = list(dialog._categories)
+    for category in categories[:2]:
+        dialog._categories[category].setChecked(True)
+    assert set(table.item(i, 3).text() for i in visible_rows(table)) <= set(categories[:2])
+    dialog._clear.click()
+    dialog._search.setText("enabled:true confidence:>=0.9")
+    assert visible_rows(table)
+    assert all(float(table.item(i, 1).text()) >= 0.9 for i in visible_rows(table))
+    assert "Requirements" in dialog._details.toPlainText()
+    dialog._clear.click()
+    dialog._changed.setChecked(True)
+    assert not visible_rows(table)
+    dialog._preset.setCurrentText("Experimental")
+    assert len(visible_rows(table)) == 3
+
+
+def test_each_runtime_metric_sorts_and_filters_numerically(ui):
+    names = [s["name"] for s in ui.defaults["function_matching"]]
+    stats = {names[i]: dict(matches=v, time=v, share=v, calls=v)
+             for i, v in enumerate((12, 2, 4))}
+    dialog = ui.dialog(ui.defaults, lambda _: None, stats=stats)
+    before = dialog._changes()
+    table = dialog._function_list
+    for column, field in enumerate(("matches", "time", "share", "calls"), 5):
+        table.horizontalHeader().sectionClicked.emit(column)
+        assert [table.verticalHeader().logicalIndex(i) for i in range(3)] == [1, 2, 0]
+        table.horizontalHeader().sectionClicked.emit(column)
+        assert [table.verticalHeader().logicalIndex(i) for i in range(3)] == [0, 2, 1]
+        dialog._metrics.setCurrentIndex(dialog._metrics.findData(field))
+        dialog._minimum.setText("4")
+        assert visible_rows(table) == [0, 2]
+        dialog._maximum.setText("9")
+        assert visible_rows(table) == [2]
+        dialog._clear.click()
+        assert dialog._changes() == before
+    assert "exclusive" in table.horizontalHeaderItem(6).toolTip().lower()

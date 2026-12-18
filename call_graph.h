@@ -27,6 +27,7 @@
 #include "third_party/absl/strings/string_view.h"
 #include "third_party/zynamics/bindiff/comment.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
+#include "third_party/zynamics/bindiff/match/runtime.h"
 #include "third_party/zynamics/bindiff/position_independent.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
 #include "third_party/zynamics/binexport/util/types.h"
@@ -252,6 +253,12 @@ class CallGraph {
         std::make_unique<StringReferenceHashes>(std::move(hashes));
   }
 
+  // Snapshot from the last diff in which this graph was the primary.
+  const AlgorithmRuntimes& algorithm_runtimes() const { return runtimes_; }
+  void set_algorithm_runtimes(AlgorithmRuntimes times) {
+    runtimes_ = std::move(times);
+  }
+
   CommentsByOperatorId& comments() { return comments_; }
   const CommentsByOperatorId& comments() const { return comments_; }
 
@@ -271,6 +278,7 @@ class CallGraph {
   void Init();
   double CalculateProximityMdIndex(Edge edge);
 
+  AlgorithmRuntimes runtimes_;
   Graph graph_;
   double md_index_ = 0.0;
   std::string exe_filename_;

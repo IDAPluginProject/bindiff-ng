@@ -126,9 +126,8 @@ void FindFixedPointsBasicBlock(FixedPoint* fixed_point,
       return;  // Already matched everything.
     }
     MatchingStepsFlowGraph matching_steps = matching_steps_for_current_level;
-    matching_steps.front()->FindFixedPoints(primary, secondary, vertices1,
-                                            vertices2, fixed_point, context,
-                                            &matching_steps);
+    context->timer_.Run(matching_steps.front(), primary, secondary, vertices1,
+                        vertices2, fixed_point, context, &matching_steps);
     matching_steps = matching_steps_for_current_level;
 
     bool more_fixed_points_discovered = false;
@@ -145,10 +144,9 @@ void FindFixedPointsBasicBlock(FixedPoint* fixed_point,
                              &vertices2);
         matching_steps = matching_steps_for_current_level;
         if (!vertices1.empty() && !vertices2.empty()) {
-          more_fixed_points_discovered |=
-              matching_steps.front()->FindFixedPoints(
-                  primary, secondary, vertices1, vertices2, fixed_point,
-                  context, &matching_steps);
+          more_fixed_points_discovered |= context->timer_.Run(
+              matching_steps.front(), primary, secondary, vertices1, vertices2,
+              fixed_point, context, &matching_steps);
         }
       }
 
@@ -161,15 +159,16 @@ void FindFixedPointsBasicBlock(FixedPoint* fixed_point,
                             &vertices2);
         matching_steps = matching_steps_for_current_level;
         if (!vertices1.empty() && !vertices2.empty()) {
-          more_fixed_points_discovered |=
-              matching_steps.front()->FindFixedPoints(
-                  primary, secondary, vertices1, vertices2, fixed_point,
-                  context, &matching_steps);
+          more_fixed_points_discovered |= context->timer_.Run(
+              matching_steps.front(), primary, secondary, vertices1, vertices2,
+              fixed_point, context, &matching_steps);
         }
       }
     } while (more_fixed_points_discovered);
   }
 
+  MatchingTimer<>::Scope propagation(
+      context->timer_, MatchingStepFlowGraph::kBasicBlockPropagationName);
   bool more_fixed_points_discovered = false;
   do {
     // Last resort: Match everything that's connected to a fixed point via

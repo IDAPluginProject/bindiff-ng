@@ -55,6 +55,13 @@ your selection for both **Compare** and **Compare again**. The plugin keeps
 engine’s `bindiff.json`. To return to the standard order, click **Restore
 Defaults** and then **OK**.
 
+To see which steps did the work, open a result and sort by **Time (ms)**
+or **Matches**. Try `enabled:true confidence:>=0.9 callee` to find
+high-confidence steps that use callees. Selecting a row explains what it
+needs and where it can mislead. Sorting changes only the view. The
+[statistics guide](python/ida_plugin/README.md#reading-the-open-result)
+explains how match shares and nested calls are counted.
+
 ### Review a match
 
 Compare the open database with a binary, an IDA database or a `.BinExport`.

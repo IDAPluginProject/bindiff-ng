@@ -26,6 +26,7 @@
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
+#include "third_party/zynamics/bindiff/match/runtime.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
 namespace security::bindiff {
@@ -68,6 +69,7 @@ class MatchingContext {
   MatchingContext(const MatchingContext&) = delete;
   MatchingContext& operator=(const MatchingContext&) = delete;
 
+  MatchingTimer<> timer_;
   CallGraph& primary_call_graph_;
   CallGraph& secondary_call_graph_;
   FlowGraphs& primary_flow_graphs_;

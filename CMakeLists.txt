@@ -237,6 +237,7 @@ add_library(bindiff_shared STATIC
   match/call_graph.h
   match/context.cc
   match/context.h
+  match/runtime.h
   match/flow_graph.cc
   match/flow_graph.h
   match/function_address_sequence.cc

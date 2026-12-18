@@ -114,9 +114,9 @@ bool FindFixedPointsBasicBlockInternal(FlowGraph* primary, FlowGraph* secondary,
           basic_blocks_2.emplace(range.first->second);
         }
         if (!basic_blocks_1.empty() && !basic_blocks_2.empty()) {
-          fix_points_discovered |= step->FindFixedPoints(
-              primary, secondary, basic_blocks_1, basic_blocks_2, fixed_point,
-              context, matching_steps);
+          fix_points_discovered |= context->timer_.Run(
+              step, primary, secondary, basic_blocks_1, basic_blocks_2,
+              fixed_point, context, matching_steps);
           matching_steps->push_front(step);
         }
       }
@@ -193,8 +193,8 @@ bool FindFixedPointsBasicBlockEdgeInternal(
           GetVertices(*flow_graph1, *edges1, key, &basic_blocks_1);
           GetVertices(*flow_graph2, *edges2, key, &basic_blocks_2);
           if (!basic_blocks_1.empty() && !basic_blocks_2.empty()) {
-            fixed_points_discovered |= step->FindFixedPoints(
-                flow_graph1, flow_graph2, basic_blocks_1, basic_blocks_2,
+            fixed_points_discovered |= context->timer_.Run(
+                step, flow_graph1, flow_graph2, basic_blocks_1, basic_blocks_2,
                 fixed_point, context, matching_steps);
             matching_steps->push_front(step);
           }

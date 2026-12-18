@@ -299,3 +299,62 @@ def test_instruction_matches_for_agrees_past_the_in_clause_limit(writable):
     finally:
         type(writable)._IN_CLAUSE_LIMIT = limit
     assert small == large
+
+
+def test_algorithm_statistics_keep_each_level_separate(diffed):
+    with BinDiffDatabase.open(str(diffed)) as db, sqlite3.connect(diffed) as raw:
+        stats = db.algorithm_statistics()
+        for table in ("function", "basicblock"):
+            total, = raw.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+            counts = raw.execute(f"""
+                SELECT a.name, COUNT(m.id) FROM {table}algorithm a
+                LEFT JOIN {table} m ON m.algorithm = a.id GROUP BY a.name
+            """).fetchall()
+            assert total > 0
+            assert sum(stats[name]["share"] for name, _ in counts) == pytest.approx(100)
+            for name, count in counts:
+                assert stats[name]["matches"] == count
+                assert stats[name]["share"] == pytest.approx(100 * count / total)
+
+
+def test_algorithm_statistics_timing_and_legacy_results(diffed, tmp_path):
+    path = tmp_path / "timing.BinDiff"
+    path.write_bytes(diffed.read_bytes())
+    with sqlite3.connect(path) as raw:
+        raw.execute("DROP TABLE IF EXISTS algorithm_runtime")
+    with BinDiffDatabase.open(str(path)) as db:
+        legacy = db.algorithm_statistics()
+        assert all(row["time"] is None and row["calls"] is None
+                   for row in legacy.values())
+    with sqlite3.connect(path) as raw:
+        raw.execute("CREATE TABLE algorithm_runtime(name TEXT PRIMARY KEY, "
+                    "elapsed_ns INTEGER, invocations INTEGER)")
+        raw.execute("INSERT INTO algorithm_runtime VALUES (?, ?, ?)",
+                    ("function: name hash matching", 1234567, 3))
+        raw.execute("DELETE FROM basicblock")
+    with BinDiffDatabase.open(str(path)) as db:
+        stats = db.algorithm_statistics()
+        row = stats["function: name hash matching"]
+        assert row["time"] == pytest.approx(1.234567)
+        assert row["calls"] == 3
+        assert row["matches"] == legacy["function: name hash matching"]["matches"]
+        assert stats["basicBlock: entry point matching"]["share"] == 0
+        assert stats["basicBlock: entry point matching"]["time"] is None
+
+
+def test_real_algorithm_timing_survives_reopening_and_incremental(
+        bindiff_module, insider_pair, tmp_path):
+    primary, secondary = map(str, insider_pair)
+    path = str(tmp_path / "runtime.BinDiff")
+    assert bindiff_module.diff(primary, secondary, path) == 0
+    for incremental in (False, True):
+        if incremental:
+            assert bindiff_module.incremental_diff(primary, secondary, path) >= 0
+        with BinDiffDatabase.open(path) as db:
+            stats = db.algorithm_statistics()
+        for prefix in ("function:", "basicBlock:"):
+            measured = [row for name, row in stats.items()
+                        if name.startswith(prefix) and row["calls"]]
+            assert measured, (prefix, incremental)
+            assert all(row["time"] >= 0 for row in measured)
+            assert sum(row["time"] for row in measured) > 0

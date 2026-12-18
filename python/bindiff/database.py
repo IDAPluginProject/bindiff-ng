@@ -364,6 +364,40 @@ class BinDiffDatabase:
         return {row["name"]: row["id"] for row in self._connection.execute(
             "SELECT id, name FROM functionalgorithm")}
 
+    def algorithm_statistics(self) -> dict:
+        """Return match count, percentage, exclusive milliseconds and calls by name.
+
+        Attribution follows the current result, including manual edits. Shares
+        use separate function and basic-block totals, including implicit steps.
+        Timings describe the original run and are absent in older databases.
+        """
+        tables = {row[0] for row in self._connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        timings = {}
+        if "algorithm_runtime" in tables:
+            timings = {name: (ns / 1_000_000, calls)
+                       for name, ns, calls in self._connection.execute(
+                           "SELECT name, elapsed_ns, invocations FROM algorithm_runtime")}
+        stats = {}
+        for table in ("function", "basicblock"):
+            if table not in tables or table + "algorithm" not in tables:
+                continue
+            # Aggregate once, then join the small result to the registered
+            # steps so algorithms which matched nothing still get a row.
+            counts = self._connection.execute(f"""
+                SELECT a.name, COALESCE(c.n, 0)
+                FROM {table}algorithm a
+                LEFT JOIN (SELECT algorithm, COUNT(*) AS n FROM {table}
+                           GROUP BY algorithm) c ON c.algorithm = a.id
+                ORDER BY a.id
+            """).fetchall()
+            total = sum(n for _, n in counts)
+            for name, n in counts:
+                elapsed, calls = timings.get(name, (None, None))
+                stats[name] = dict(matches=n, share=100.0 * n / total if total else 0.0,
+                                   time=elapsed, calls=calls)
+        return stats
+
     # -- writing ------------------------------------------------------------
 
     def _require_writable(self) -> None:

@@ -228,6 +228,11 @@ absl::Status DatabaseWriter::DeleteFromTempDatabase(Address primary,
 }
 
 absl::Status DatabaseWriter::PrepareDatabase() {
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("DROP TABLE IF EXISTS algorithm_runtime"));
+  ABSL_RETURN_IF_ERROR(database_.Execute(
+      "CREATE TABLE algorithm_runtime (name TEXT PRIMARY KEY, "
+      "elapsed_ns INTEGER NOT NULL, invocations INTEGER NOT NULL)"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS loadsite"));
   ABSL_RETURN_IF_ERROR(
       database_.Execute("DROP TABLE IF EXISTS inlinedfunction"));
@@ -700,6 +705,17 @@ absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
         // Missing callees can hide differences in the expanded streams.
         if (!is_temporary_) {
           ABSL_RETURN_IF_ERROR(WriteLoadSites(fixed_points));
+          ABSL_ASSIGN_OR_RETURN(
+              auto runtime,
+              database_.Statement(
+                  "INSERT INTO algorithm_runtime VALUES (?,?,?)"));
+          for (const auto& [name, stats] : call_graph1.algorithm_runtimes()) {
+            ABSL_RETURN_IF_ERROR(runtime.BindText(name.c_str())
+                                     .BindInt64(stats.elapsed_ns)
+                                     .BindInt64(stats.invocations)
+                                     .Execute());
+            runtime.Reset();
+          }
         }
         ABSL_RETURN_IF_ERROR(
             WriteFunctionsComparedInPlace(flow_graphs1, flow_graphs2));

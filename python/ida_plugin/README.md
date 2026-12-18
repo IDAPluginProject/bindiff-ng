@@ -35,10 +35,28 @@ These controls are available in the source checkout after v8.3.0. Open
 - **Custom** recalls your last custom selection. Editing either preset
   switches to Custom automatically.
 
-Search both tabs by typing words in any order. For example, `callees hash`
-finds both callee-aware hash steps. Choose **Enabled** or **Disabled** to
-narrow the results. Each tab shows its match count. Filtering preserves
-hidden settings. Clear the search and choose **All** to reorder steps.
+Search both tabs by typing words in any order. Fuzzy search checks names
+and descriptions, so `hshmtch` finds hash matching. Select a row for its
+requirements, architecture, limitations and suggested uses. The **Preset**
+column shows the first preset that includes the step. **Custom** marks
+optional steps outside both built-in presets.
+
+Use **Categories** to select several categories, then combine them with
+status, preset and numeric ranges. **Changed only** shows differences from
+Default. You can also combine search terms and column filters.
+
+| Query | What it finds |
+| --- | --- |
+| `enabled:true confidence:>=0.9 callee` | Enabled steps with a weight of at least 0.9 and a fuzzy match for callee |
+| `category:"Call graph" matches:>0` | Call graph steps credited with matches in the open result |
+| `time:>=1 share:<5` | Steps that took at least one millisecond and account for under 5% of matches |
+| `priority:1..5 changed:true` | Changes among the first five enabled steps |
+| `preset:experimental architecture:AArch64` | Experimental steps specific to AArch64 |
+
+Numeric filters accept comparisons and inclusive ranges for `priority`,
+`confidence`, `matches`, `time`, `share` and `calls`. Click a column to
+sort the view. Sorting and filtering preserve execution order and hidden
+settings. Choose **Clear filters** and **Priority order** before moving rows.
 
 The **Functions** and **Basic blocks** tabs include disabled algorithms.
 Check the steps you want, keeping at least one enabled on each tab. Use
@@ -56,6 +74,27 @@ settings, including any overrides in `bindiff.json`. After saving, IDA reads
 its matching settings from `<IDA user directory>/cfg/bindiff-ng-matching.json`
 across sessions. Changing the plugin settings leaves the engine’s
 `bindiff.json` and CLI preferences alone.
+
+### Reading the open result
+
+The checkboxes and weights control the next comparison. The statistics
+describe the open result, even when you switch presets.
+
+- **Matches** counts pairs currently credited to each step. **Share** divides
+  that count by all matched functions or all matched blocks on the respective
+  tab. Manual and automatic propagation matches count toward those totals.
+- **Time (ms)** measures elapsed time inside the matcher, excluding time in
+  nested matchers. **Calls** counts invocations, including retries on smaller
+  groups. Export, file I/O and work outside the timed steps are excluded.
+- An incremental run can retain earlier pairs. Editing a match can change
+  its attribution. Time and calls still describe the run that wrote the file.
+  Older results lack timings. A dash means unavailable and numeric filters
+  skip those values.
+
+The Python equivalent is `BinDiffDatabase.algorithm_statistics()`. Its
+keys are full algorithm names and each value contains `matches`, `share`,
+`time` and `calls`. The optional SQLite table `algorithm_runtime` stores
+exclusive elapsed nanoseconds and invocation counts.
 
 ## Lenses
 

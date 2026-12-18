@@ -14,6 +14,7 @@
 
 #include "third_party/zynamics/bindiff/database_writer.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -22,7 +23,10 @@
 #include "gtest/gtest.h"
 #include "third_party/absl/status/status_matchers.h"
 #include "third_party/absl/status/statusor.h"
+#include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
+#include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/runtime.h"
 #include "third_party/zynamics/bindiff/sqlite.h"
 #include "third_party/zynamics/bindiff/test_util.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
@@ -99,6 +103,65 @@ TEST_F(DatabaseWriterTest, SharedExportNameRequiresMatchingExecutable) {
   EXPECT_THAT(std::string(status.message()),
               ::testing::HasSubstr("shared_export"));
   std::remove(export_path.c_str());
+}
+
+struct TestClock {
+  using duration = std::chrono::nanoseconds;
+  using time_point = std::chrono::time_point<TestClock>;
+  static inline time_point current;
+  static time_point now() { return current; }
+};
+
+TEST(MatchingTimerTest, NestedCallsAreExclusiveAndRepeatedDiffsStartFresh) {
+  MatchingTimer<TestClock> timer;
+  using Scope = MatchingTimer<TestClock>::Scope;
+  using Ns = std::chrono::nanoseconds;
+  {
+    Scope first(timer, "function");
+    TestClock::current += Ns(7);
+    {
+      Scope second(timer, "block");
+      TestClock::current += Ns(13);
+      Scope recursive(timer, "block");
+      TestClock::current += Ns(17);
+    }
+    TestClock::current += Ns(5);
+  }
+  { Scope zero(timer, "fast"); }
+  const auto times = timer.Take();
+  EXPECT_EQ(times.at("function").elapsed_ns, 12);
+  EXPECT_EQ(times.at("function").invocations, 1);
+  EXPECT_EQ(times.at("block").elapsed_ns, 30);
+  EXPECT_EQ(times.at("block").invocations, 2);
+  EXPECT_EQ(times.at("fast").elapsed_ns, 0);
+  EXPECT_EQ(times.at("fast").invocations, 1);
+  EXPECT_TRUE(timer.Take().empty());
+}
+
+TEST_F(BinDiffTest, WritesRuntimeForBothMatchingLevels) {
+  SetUpBasicFunctions();
+  MatchingContext context(primary_->call_graph, secondary_->call_graph,
+                          primary_->flow_graphs, secondary_->flow_graphs,
+                          fixed_points_);
+  Diff(&context, GetDefaultMatchingSteps(),
+       GetDefaultMatchingStepsBasicBlock());
+  ASSERT_FALSE(fixed_points_.empty());
+  const auto db_path = GetTestTempPath("algorithm_runtime.sqlite");
+  ABSL_ASSERT_OK_AND_ASSIGN(auto writer, DatabaseWriter::Create(db_path));
+  ASSERT_THAT(writer->Write(primary_->call_graph, secondary_->call_graph,
+                            primary_->flow_graphs, secondary_->flow_graphs,
+                            fixed_points_),
+              IsOk());
+  ABSL_ASSERT_OK_AND_ASSIGN(auto database, SqliteDatabase::Connect(db_path));
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto stmt,
+      database.Statement(
+          "SELECT count(DISTINCT substr(name,1,instr(name,':')-1)) "
+          "FROM algorithm_runtime WHERE invocations>0 AND elapsed_ns>=0"));
+  ASSERT_THAT(stmt.Execute(), IsOk());
+  int levels = 0;
+  stmt.Into(&levels);
+  EXPECT_EQ(levels, 2);
 }
 
 TEST_F(DatabaseWriterTest, SimpleDatabaseCreation) {

@@ -1587,6 +1587,8 @@ if IDA_AVAILABLE:
             if not self._allowed(actions.CONFIGURE):
                 return
 
+            import sqlite3
+
             from bindiff.qt_shim import exec_widget
             from ida_plugin import matching_settings
             from ida_plugin.panels import AlgorithmConfigDialog
@@ -1598,9 +1600,16 @@ if IDA_AVAILABLE:
 
             try:
                 selection = matching_settings.load(ida_kernwin.warning)
+                database = self.controller.database
+                stats = None
+                if database is not None:
+                    try:
+                        stats = database.algorithm_statistics()
+                    except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+                        self._report(f"Could not read matching statistics: {exc}")
                 dialog = AlgorithmConfigDialog(selection.config, apply,
                                                preset=selection.preset,
-                                               custom=selection.custom)
+                                               custom=selection.custom, stats=stats)
             except Exception as exc:
                 ida_kernwin.warning(f"Could not open matching settings:\n{exc}")
                 return
