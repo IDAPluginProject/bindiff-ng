@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bindiff-ng"
-version = "8.5.0"
+version = "8.5.1"
 description = "Python bindings to the BinDiff engine, plus an IDA plugin"
 readme = "README.md"
 # The stable ABI floor: one wheel per platform covers 3.10 upward.
@@ -86,6 +86,7 @@ Issues = "https://github.com/mahmoudimus/bindiff-ng/issues"
 packages = ["bindiff", "bindiff._pb", "ida_plugin"]
 
 [tool.setuptools.package-data]
+ida_plugin = ["bindiff.png"]
 bindiff = ["*.pxd", "*.pyx"]
 "bindiff._pb" = ["*.py", "*.pyi"]
 

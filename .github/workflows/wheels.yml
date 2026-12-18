@@ -326,15 +326,23 @@ jobs:
             # abi3 module was correct and whose cpython-313 module crashed in
             # absl's hashtable destructor, on 3.13 only. A count is the whole
             # check.
-            - name: The wheel must ship exactly one extension
+            - name: Check the wheel contains one extension and the About logo
               if: steps.gate.outputs.run == 'yes'
               shell: bash
               run: |
                   python - wheelhouse/*.whl <<'CHECK'
                   import sys, zipfile
+                  from pathlib import Path
                   failed = False
+                  logo = "ida_plugin/bindiff.png"
+                  expected = (Path("python") / logo).read_bytes()
                   for path in sys.argv[1:]:
-                      found = [n for n in zipfile.ZipFile(path).namelist()
+                      with zipfile.ZipFile(path) as wheel:
+                          files = wheel.namelist()
+                          if files.count(logo) != 1 or wheel.read(logo) != expected:
+                              print(f"::error::{path} must ship the original {logo} exactly once")
+                              failed = True
+                      found = [n for n in files
                                if n.endswith((".so", ".pyd", ".dylib"))]
                       print(f"{path}:")
                       for name in found:
