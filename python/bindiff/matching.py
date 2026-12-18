@@ -7,6 +7,8 @@ import bindiff
 FUNCTION = "function_matching"
 BLOCK = "basic_block_matching"
 FEATURE = "function: feature "
+CODE_SIMILARITY = "function: code similarity"
+SUBGROUP_FORWARDING = "function: subgroup forwarding"
 
 
 def preset_config(name: str) -> dict:
@@ -19,7 +21,7 @@ def preset_config(name: str) -> dict:
         # Mirror docs/callee-matching.json without requiring a source checkout.
         names = [step["name"] for step in steps]
         steps.insert(names.index("function: address sequence"),
-                     {"name": "function: code similarity", "confidence": 0.6})
+                     {"name": CODE_SIMILARITY, "confidence": 0.6})
         index = names.index("function: hash matching")
         steps.insert(index + 1, {"name": "function: hash matching (callees inlined)",
                                  "confidence": 1.0})
@@ -36,6 +38,7 @@ def catalog() -> dict:
 
     config = preset_config("Experimental")
     config[FUNCTION].extend([
+        {"name": SUBGROUP_FORWARDING, "confidence": 0.0},
         {"name": "function: edges proximity MD index", "confidence": 0.7},
         {"name": "function: call sequence matching(sequence)", "confidence": 0.0},
     ])
@@ -46,7 +49,12 @@ def catalog() -> dict:
 
 
 def validate_config(config: dict) -> None:
-    """Reject broken selections before passing them to the native matcher."""
+    """Check step names, ordering inputs and options for the native matcher.
+
+    Code similarity forwards residual subgroups by default. Supply
+    forward_subgroups=False on that step to disable the handoff. To pass
+    subgroups independently, insert SUBGROUP_FORWARDING before the recipient.
+    """
     if not isinstance(config, dict) or set(config) != {FUNCTION, BLOCK}:
         raise ValueError("Supply only the function and basic block matching lists")
     for key, registered in catalog().items():
@@ -55,11 +63,16 @@ def validate_config(config: dict) -> None:
         known = {step["name"] for step in registered}
         seen = set()
         for step in config[key]:
-            if not isinstance(step, dict) or set(step) != {"name", "confidence"}:
+            if not isinstance(step, dict) or not {"name", "confidence"} <= step.keys():
                 raise ValueError(f"Expected a name and confidence in {key}")
             name = step["name"]
             if not isinstance(name, str) or not name or "\0" in name:
                 raise ValueError(f"Invalid algorithm name in {key}")
+            extra = step.keys() - {"name", "confidence"}
+            if extra and (key != FUNCTION or name != CODE_SIMILARITY
+                          or extra != {"forward_subgroups"}
+                          or type(step["forward_subgroups"]) is not bool):
+                raise ValueError(f"Unexpected or invalid matching options for {name}")
             # The engine creates a step for each named sidecar feature.
             if name not in known:
                 suffix = name[len(FEATURE):]
@@ -78,7 +91,9 @@ def identify_preset(config: dict) -> str:
     """Compare ordered matching lists, allowing protobuf float round trips."""
     for preset in ("Default", "Experimental"):
         if all(len(config[key]) == len(steps) and all(
-                a["name"] == b["name"] and math.isclose(
+                a["name"] == b["name"]
+                and a.get("forward_subgroups", True) == b.get("forward_subgroups", True)
+                and math.isclose(
                     a.get("confidence", 0), b.get("confidence", 0), abs_tol=1e-7)
                 for a, b in zip(config[key], steps))
                for key, steps in preset_config(preset).items()):

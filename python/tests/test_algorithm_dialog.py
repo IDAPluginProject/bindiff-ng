@@ -205,7 +205,8 @@ def test_compound_column_filters_and_details(ui):
     dialog._search.setText("enabled:true confidence:>=0.9")
     assert visible_rows(table)
     assert all(float(table.item(i, 1).text()) >= 0.9 for i in visible_rows(table))
-    assert "Requirements" in dialog._details.toPlainText()
+    from PySide6.QtWidgets import QLabel
+    assert "Requirements" in [label.text() for label in dialog._details.findChildren(QLabel)]
     dialog._clear.click()
     dialog._changed.setChecked(True)
     assert not visible_rows(table)
@@ -215,12 +216,12 @@ def test_compound_column_filters_and_details(ui):
 
 def test_each_runtime_metric_sorts_and_filters_numerically(ui):
     names = [s["name"] for s in ui.defaults["function_matching"]]
-    stats = {names[i]: dict(matches=v, time=v, share=v, calls=v)
+    stats = {names[i]: dict(matches=v, time=v, share=v, calls=v, downstream=v)
              for i, v in enumerate((12, 2, 4))}
     dialog = ui.dialog(ui.defaults, lambda _: None, stats=stats)
     before = dialog._changes()
     table = dialog._function_list
-    for column, field in enumerate(("matches", "time", "share", "calls"), 5):
+    for column, field in enumerate(("matches", "time", "share", "calls", "downstream"), 5):
         table.horizontalHeader().sectionClicked.emit(column)
         assert [table.verticalHeader().logicalIndex(i) for i in range(3)] == [1, 2, 0]
         table.horizontalHeader().sectionClicked.emit(column)
@@ -233,3 +234,137 @@ def test_each_runtime_metric_sorts_and_filters_numerically(ui):
         dialog._clear.click()
         assert dialog._changes() == before
     assert "exclusive" in table.horizontalHeaderItem(6).toolTip().lower()
+
+
+def test_names_wrap_after_resize_filter_and_preset_change(ui):
+    from PySide6.QtWidgets import QApplication
+
+    dialog = ui.dialog(ui.defaults, lambda _: None)
+    dialog.show()
+    dialog._preset.setCurrentText("Experimental")
+    before = dialog._changes()
+    for tab, table in enumerate((dialog._function_list, dialog._basic_block_list)):
+        dialog._tabs.setCurrentIndex(tab)
+        QApplication.processEvents()
+        row = max(range(table.rowCount()), key=lambda i: len(table.item(i, 0).text()))
+        name = table.item(row, 0).text()
+        table.setColumnWidth(0, 700)
+        QApplication.processEvents()
+        baseline = table.rowHeight(row)
+        dialog._search.setText("no results")
+        table.setColumnWidth(0, 155)
+        dialog._search.clear()
+        QApplication.processEvents()
+        assert table.rowHeight(row) > baseline
+        assert table.rowHeight(row) >= table.sizeHintForRow(row)
+        assert table.item(row, 0).text() == name
+        assert table.textElideMode() == ui.qt.TextElideMode.ElideNone
+    assert dialog._changes() == before
+    dialog.close()
+
+
+def test_custom_feature_wraps_unbroken_tokens_and_uses_extra_width(ui):
+    from PySide6.QtWidgets import QApplication
+
+    name = "function: feature " + "x" * 110
+    ui.defaults["function_matching"].append({"name": name, "confidence": 0.9})
+    dialog = ui.dialog(ui.defaults, lambda _: None)
+    table = dialog._function_list
+    dialog.show()
+    QApplication.processEvents()
+    row = len(ui.defaults["function_matching"]) - 1
+    assert table.item(row, 0).font().bold()
+    width = table.columnWidth(0)
+    dialog.resize(dialog.width() + 300, dialog.height())
+    QApplication.processEvents()
+    assert table.columnWidth(0) > width
+    table.setColumnWidth(0, 160)
+    QApplication.processEvents()
+    assert table.rowHeight(row) >= 5 * table.fontMetrics().height()
+    assert dialog._changes()["function_matching"][-1]["name"] == name
+    dialog.close()
+
+
+def test_forwarding_setting_survives_presets_and_reopening(ui):
+    applied = []
+    dialog = ui.dialog(ui.defaults, applied.append)
+    assert not dialog._forward.isEnabled()
+    dialog._preset.setCurrentText("Experimental")
+    assert dialog._forward.isEnabled() and dialog._forward.isChecked()
+    dialog._forward.click()
+    assert dialog.preset_name == "Custom"
+    dialog._preset.setCurrentText("Experimental")
+    assert dialog._forward.isChecked()
+    dialog._preset.setCurrentText("Custom")
+    assert not dialog._forward.isChecked()
+    dialog._apply()
+    step = next(s for s in applied[0]["function_matching"]
+                if s["name"] == "function: code similarity")
+    assert step["forward_subgroups"] is False
+    reopened = ui.dialog(applied[0], lambda _: None)
+    assert reopened.preset_name == "Custom"
+    assert not reopened._forward.isChecked()
+
+
+def test_independent_forwarding_and_downstream_filter(ui):
+    name = "function: subgroup forwarding"
+    stats = {name: dict(matches=0, share=0, downstream=2)}
+    dialog = ui.dialog(ui.defaults, lambda _: None, stats=stats)
+    table = dialog._function_list
+    dialog._search.setText("name:subgroup matches:0 downstream:>0")
+    row, = visible_rows(table)
+    assert table.item(row, 0).text() == name
+    assert table.item(row, 9).text() == "2"
+    table.item(row, 0).setCheckState(ui.qt.CheckState.Checked)
+    steps = dialog._changes()["function_matching"]
+    names = [s["name"] for s in steps]
+    assert names.index(name) + 1 == names.index("function: address sequence")
+    assert "function: code similarity" not in names
+    row, = visible_rows(table)
+    assert table.item(row, 0).text() == name
+    dialog._search.clear()
+    dialog._move(-1)
+    custom = dialog._changes()
+    assert custom["function_matching"] != steps
+    reopened = ui.dialog(custom, lambda _: None)
+    assert reopened._changes() == custom
+
+
+def test_forwarding_without_a_following_step_warns(ui):
+    from bindiff.matching import preset_config
+    config = preset_config("Default")
+    steps = config["function_matching"]
+    steps.remove(next(s for s in steps if s["name"] == "function: address sequence"))
+    dialog = ui.dialog(config, lambda _: None)
+    table = dialog._function_list
+    dialog._search.setText("name:subgroup")
+    row, = visible_rows(table)
+    table.item(row, 0).setCheckState(ui.qt.CheckState.Checked)
+    assert "Move subgroup forwarding" in dialog._description.text()
+    dialog._search.clear()
+    # Other disabled catalog rows can sit between the last two active rows.
+    while dialog._changes()["function_matching"][-1]["name"] == "function: subgroup forwarding":
+        assert table.currentRow() > 0
+        dialog._move(-1)
+    assert "Move subgroup forwarding" not in dialog._description.text()
+
+
+def test_details_use_borderless_labels_and_follow_selection(ui):
+    from PySide6.QtWidgets import QFrame, QLabel, QTextEdit
+
+    dialog = ui.dialog(ui.defaults, lambda _: None)
+    details = dialog._details
+    assert not isinstance(details, QTextEdit)
+    assert details.frameShape() == QFrame.Shape.NoFrame
+    assert not details.viewport().autoFillBackground()
+    for tab in (0, 1):
+        dialog._tabs.setCurrentIndex(tab)
+        table = dialog._tabs.currentWidget()
+        table.selectRow(1)
+        labels = [label.text() for label in details.findChildren(QLabel)]
+        assert table.item(1, 0).text() in labels
+        assert dialog._rows[table][1]["description"] in labels
+    dialog._search.setText("no such algorithm exists")
+    assert details.isHidden()
+    dialog._clear.click()
+    assert not details.isHidden()

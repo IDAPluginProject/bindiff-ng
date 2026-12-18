@@ -33,7 +33,7 @@ def test_presets_match_compiled_defaults_and_published_profile(bindiff_module):
 def test_registered_steps_reach_database(bindiff_module, insider_pair, tmp_path):
     steps = matching.catalog()
     matching.validate_config(steps)
-    assert len(steps[FUNCTION]) == 22 + 7  # Fixed steps and shipped sidecar features.
+    assert len(steps[FUNCTION]) == 23 + 7  # Fixed steps and shipped sidecar features.
     assert len(steps[BLOCK]) == 18
     db = tmp_path / "all.BinDiff"
     previous = bindiff_module.get_config()
@@ -67,3 +67,30 @@ def test_validation_rejects_invalid_lists_but_accepts_new_features(bindiff_modul
                     {**steps, FUNCTION: [dict(feature, name="function: unknown")]}):
         with pytest.raises(ValueError):
             matching.validate_config(invalid)
+
+
+def test_subgroup_forwarding_is_explicit_and_ordered(bindiff_module):
+    config = matching.preset_config("Experimental")
+    step = next(s for s in config[FUNCTION] if s["name"] == "function: code similarity")
+    step["forward_subgroups"] = True
+    matching.validate_config(config)
+    assert matching.identify_preset(config) == "Experimental"
+    step["forward_subgroups"] = False
+    matching.validate_config(config)
+    assert matching.identify_preset(config) == "Custom"
+    previous = bindiff_module.get_config()
+    try:
+        bindiff_module.set_config(config)
+        assert bindiff_module.get_config()[FUNCTION] == config[FUNCTION]
+    finally:
+        bindiff_module.set_config(previous)
+    for invalid in (None, 0, "true"):
+        step["forward_subgroups"] = invalid
+        with pytest.raises(ValueError):
+            matching.validate_config(config)
+    del step["forward_subgroups"]
+    for level in (FUNCTION, BLOCK):
+        config[level][0]["forward_subgroups"] = False
+        with pytest.raises(ValueError):
+            matching.validate_config(config)
+        del config[level][0]["forward_subgroups"]

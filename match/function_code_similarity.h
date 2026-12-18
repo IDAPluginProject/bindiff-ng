@@ -46,9 +46,28 @@ inline constexpr double kMinCodeSimilarityForPosition = 0.5;
 // alone and would pair what is left without looking at it.
 class MatchingStepCodeSimilarity : public MatchingStep {
  public:
-  MatchingStepCodeSimilarity()
+  explicit MatchingStepCodeSimilarity(bool forward_subgroups = true)
       : MatchingStep("function: code similarity",
-                     "Function: Code Similarity") {}
+                     "Function: Code Similarity"),
+        forward_subgroups_(forward_subgroups) {}
+
+  bool FindFixedPoints(const FlowGraph* primary_parent,
+                       const FlowGraph* secondary_parent,
+                       FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+                       MatchingContext& context, MatchingSteps& matching_steps,
+                       const MatchingStepsFlowGraph& default_steps) override;
+
+ private:
+  const bool forward_subgroups_;
+};
+
+// Pass a local group to the following step without comparing code or
+// claiming any matches. Its position selects which step sees the group.
+class MatchingStepSubgroupForwarding : public MatchingStep {
+ public:
+  MatchingStepSubgroupForwarding()
+      : MatchingStep("function: subgroup forwarding",
+                     "Function: Subgroup Forwarding") {}
 
   bool FindFixedPoints(const FlowGraph* primary_parent,
                        const FlowGraph* secondary_parent,

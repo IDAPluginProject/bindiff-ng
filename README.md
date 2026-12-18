@@ -31,8 +31,8 @@ a plausible match into a misleading name.
 
 ## Get started
 
-- **For the workbench shown here**, install `bindiff-plugin-v8.4.0.zip` from
-  [v8.4.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.4.0)
+- **For the released workbench**, install `bindiff-plugin-v8.5.0.zip` from
+  [v8.5.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.5.0)
   with IDA's plugin manager or [build from source](#build-from-source).
   The release also provides CPython 3.10+ wheels for standalone use and
   platform-specific BinExport plugins.
@@ -58,11 +58,21 @@ Defaults** and then **OK**.
 To see which steps did the work, open a result and sort by **Time (ms)**
 or **Matches**. Try `enabled:true confidence:>=0.9 callee` to find
 high-confidence steps that use callees. Selecting a row explains what it
-needs and where it can mislead. Sorting changes only the view. The
+needs and where it can mislead. Long names wrap as you resize the column. Sorting changes only the view.
+You can also [run these steps and inspect their timings from Python](#choose-matching-steps-and-measure-them-headlessly). The
 [statistics guide](python/ida_plugin/README.md#reading-the-open-result)
 explains how match shares and nested calls are counted.
 
-![Algorithm browser in IDA sorted by time spent matching](docs/images/algorithm-browser.png)
+In 8.5.0, search for `name:subgroup` and
+enable **function: subgroup forwarding**. It goes before **address sequence**
+when that step is enabled. Move it above a different matcher to give that
+matcher first crack at smaller groups. The **Experimental** preset already
+forwards from **code similarity**. Its checkbox lets you stop that handoff.
+
+Try `matches:0 downstream:>0` to find algorithms that claimed no pairs
+themselves but ran other matchers that did. [Try it from Python](#control-subgroup-forwarding).
+
+![Algorithm browser in IDA sorted by downstream matches](docs/images/algorithm-browser.png)
 
 Click **?** beside the gear for [project links, credits and version information](docs/images/about.png).
 
@@ -237,7 +247,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import bindiff
+from bindiff.matching import preset_config
 
+bindiff.set_config(preset_config("Default"))  # Process-wide
 primary = "fixtures/insider/insider_gcc.BinExport"
 secondary = "fixtures/insider/insider_lcc.BinExport"
 
@@ -254,11 +266,132 @@ with TemporaryDirectory() as directory:
             print(count, algorithm)
 ```
 
-With the fork’s defaults, the example finds 108 matches, including 66 by
+With the 8.5.0 defaults, the example finds 105 matches, including 66 by
 name hash and 18 by address sequence. For a build pipeline, keep the
 database as an artifact and compare the breakdown across releases. A sudden
 increase in positional matches is a reason to inspect a sample before
 transferring names.
+
+### Choose matching steps and measure them headlessly
+
+Install the [8.5.0 wheel](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.5.0)
+for your platform and run this from the repository root. The bundled exports
+need no IDA installation. Each worker gets its own configuration, so you can
+compare presets without changing your IDA settings or calling `set_config`.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from bindiff import BinDiffDatabase
+from bindiff.headless import run_headless
+from bindiff.matching import preset_config, validate_config
+from ida_plugin.diff_runner import worker_arguments
+
+primary = Path("fixtures/insider/insider_gcc.BinExport")
+secondary = Path("fixtures/insider/insider_lcc.BinExport")
+name = "function: address sequence"
+custom = preset_config("Default")
+steps = custom["function_matching"]
+steps.remove(next(step for step in steps if step["name"] == name))
+validate_config(custom)
+
+with TemporaryDirectory() as directory:
+    for label, config in [("Default", preset_config("Default")),
+                          ("Experimental", preset_config("Experimental")),
+                          ("Without sequence", custom)]:
+        output = Path(directory) / f"{label}.BinDiff"
+        args = worker_arguments(primary, secondary, output, matching_config=config)
+        result = run_headless(args, timeout=3600)
+        if not result.ok:
+            raise RuntimeError(result.message)
+        with BinDiffDatabase.open(str(output)) as db:
+            print(label, db.num_matches(), "function pairs")
+            row = db.algorithm_statistics().get(name)
+            if row is not None:
+                ms = "unavailable" if row["time"] is None else f'{row["time"]:.3f} ms'
+                print(f'  {row["matches"]} pairs ({row["share"]:.2f}%), '
+                      f'{row["calls"]} calls, {ms}')
+```
+
+On these exports both presets found 105 pairs. Address sequence accounted
+for 18 (17.14%) in each, with 21 calls under Default and 37 under Experimental.
+Removing the step left 91 pairs. Setting its `confidence` to zero still ran it.
+To change priority, reorder the `function_matching` or `basic_block_matching`
+list. Keep at least one step in each. `bindiff.matching.catalog()` lists the
+available steps, including those disabled by default.
+
+`algorithm_statistics()` returns one row per registered algorithm. `matches`
+and `share` reflect the current database, including manual edits. Function
+and basic-block percentages have separate totals. `calls` and `time` describe
+the original run. Time is in milliseconds and excludes nested matchers.
+Both values can be `None` when timing data is missing, including in older files.
+
+**For headless IDA Pro**, point `primary` and `secondary` at binaries or
+`.i64` databases. The worker uses IDA to export them before comparing them.
+Install BinExport in IDA and make sure the Python interpreter running this
+script can import `idapro` (idalib). Set `IDADIR` if necessary. To keep the
+result for later review, write `output` outside the temporary directory.
+
+### Control subgroup forwarding
+
+Install the 8.5.0 wheel or [build the extension](#python-bindings-and-ida-plugin)
+and use `PYTHONPATH=python`. Run this example from the repository root. It passes unmatched groups of callers or callees
+to address sequence without enabling code similarity.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from bindiff import BinDiffDatabase
+from bindiff.headless import run_headless
+from bindiff.matching import SUBGROUP_FORWARDING, preset_config, validate_config
+from ida_plugin.diff_runner import worker_arguments
+
+config = preset_config("Default")
+steps = config["function_matching"]
+index = next(i for i, s in enumerate(steps) if s["name"] == "function: address sequence")
+steps.insert(index, {"name": SUBGROUP_FORWARDING, "confidence": 0.0})
+validate_config(config)
+
+with TemporaryDirectory() as directory:
+    root = Path("fixtures/mydoom")
+    output = Path(directory) / "forward.BinDiff"
+    args = worker_arguments(root / "Mydoom-vc_orig.BinExport",
+                            root / "Mydoom-vc_optz.BinExport", output,
+                            matching_config=config)
+    result = run_headless(args, timeout=3600)
+    if not result.ok:
+        raise RuntimeError(result.message)
+    with BinDiffDatabase.open(str(output)) as db:
+        row = db.algorithm_statistics()[SUBGROUP_FORWARDING]
+        print(row["matches"], row["downstream"])  # 0 5
+```
+
+The standalone step needs an enabled step after it. Its weight is zero because
+it never claims a pair. To keep code similarity and stop it from forwarding
+unmatched groups, use this configuration instead.
+
+```python
+from bindiff.matching import CODE_SIMILARITY, preset_config, validate_config
+
+config = preset_config("Experimental")
+step = next(s for s in config["function_matching"] if s["name"] == CODE_SIMILARITY)
+step["forward_subgroups"] = False
+validate_config(config)
+```
+
+Pass `config` to `worker_arguments(..., matching_config=config)` or install
+it with `bindiff.set_config(config)` between in-process comparisons.
+Omitting `forward_subgroups` preserves the previous behavior (`True`).
+Disabling forwarding stops groups at code similarity. Removing code similarity
+lets the preceding matcher pass groups directly to the next step.
+
+`downstream` counts pairs found by other nested matchers at the same level
+during the run. A pair can count for several ancestors. Keep those counts
+separate from direct matches and shares. To measure the effect on the result,
+compare the actual pairs across runs. Older databases return `None` for the
+missing counter.
 
 ### Read an existing result without the extension
 

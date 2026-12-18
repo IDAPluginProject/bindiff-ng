@@ -855,19 +855,102 @@ if IDA_AVAILABLE:
             if self.on_activated and index.isValid() and index.row() < len(rows):
                 self.on_activated(rows[index.row()])
 
+    class _AlgorithmNameDelegate(QtWidgets.QStyledItemDelegate):
+        def initStyleOption(self, option, index):
+            super().initStyleOption(option, index)
+            # Qt wraps at spaces but a feature identifier can be a single
+            # long word. Provide break opportunities only for the renderer,
+            # never in the name passed to search, persistence or the engine.
+            table = self.parent()
+            style = QtWidgets.QStyle
+            metric = getattr(style, "PixelMetric", style)
+            width = table.columnWidth(0) - table.style().pixelMetric(
+                metric.PM_IndicatorWidth, None, table) - 16
+            option.text = " ".join(
+                "\u200b".join(word) if option.fontMetrics.horizontalAdvance(word) > width
+                else word for word in option.text.split(" "))
+
+    class _AlgorithmTable(QtWidgets.QTableWidget):
+        _last_width = 0
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            if self.width() == self._last_width:
+                return  # Filtering can hide a scrollbar. Keep manual widths.
+            self._last_width = self.width()
+            # Let users drag the column, and put spare space into the name
+            # when the window itself grows.
+            header = self.horizontalHeader()
+            available = self.viewport().width() - header.length() + self.columnWidth(0)
+            self.setColumnWidth(0, max(240, available))
+
+    class _AlgorithmDetails(QtWidgets.QScrollArea):
+        """Native labels on the dialog background, scrollable in a short splitter."""
+
+        def __init__(self):
+            super().__init__()
+            self.setAccessibleName("Algorithm details")
+            self.setWidgetResizable(True)
+            frame = QtWidgets.QFrame
+            self.setFrameShape(getattr(frame, "Shape", frame).NoFrame)
+            self.viewport().setAutoFillBackground(False)
+            self.setMinimumHeight(108)
+            content = QtWidgets.QWidget()
+            self.setWidget(content)
+            content.setAutoFillBackground(False)
+            grid = QtWidgets.QGridLayout(content)
+            grid.setContentsMargins(6, 6, 6, 4)
+            grid.setHorizontalSpacing(16)
+            grid.setVerticalSpacing(4)
+            grid.setColumnStretch(1, 1)
+            top = getattr(Qt, "AlignmentFlag", Qt).AlignTop
+            grid.setAlignment(top)
+            bold = self.font()
+            bold.setBold(True)
+            self._values = {}
+            fields = (("name", ""), ("description", "Summary"), ("usage", "Use when"),
+                      ("requirements", "Requirements"), ("architecture", "Architecture"),
+                      ("limitations", "Limitations"))
+            for row, (key, title) in enumerate(fields):
+                value = QtWidgets.QLabel()
+                value.setTextFormat(getattr(Qt, "TextFormat", Qt).PlainText)
+                value.setTextInteractionFlags(
+                    getattr(Qt, "TextInteractionFlag", Qt).TextSelectableByMouse)
+                value.setWordWrap(True)
+                self._values[key] = value
+                if title:
+                    caption = QtWidgets.QLabel(title)
+                    caption.setFont(bold)
+                    grid.addWidget(caption, row, 0, top)
+                    grid.addWidget(value, row, 1)
+                else:
+                    value.setFont(bold)
+                    grid.addWidget(value, row, 0, 1, 2)
+
+        def show_row(self, info):
+            self.setVisible(info is not None)
+            if info is None:
+                return
+            for key, value in self._values.items():
+                value.setText(info[key])
+            self.verticalScrollBar().setValue(0)
+
     class AlgorithmConfigDialog(QtWidgets.QDialog):
         """Edit ordered matching lists without changing the engine until OK."""
 
         def __init__(self, config: dict, on_apply: Callable[[dict], None],
                      parent=None, *, preset=None, custom=None, stats=None) -> None:
             super().__init__(parent)
-            from bindiff.matching import catalog, identify_preset, preset_config
+            from bindiff.matching import (CODE_SIMILARITY, SUBGROUP_FORWARDING, catalog,
+                                          identify_preset, preset_config)
             from ida_plugin.algorithm_info import describe
 
             self.setWindowTitle("BinDiff — Matching algorithms")
             self.resize(1150, 790)
             self._on_apply = on_apply
             self._catalog = catalog()
+            self._similarity = CODE_SIMILARITY
+            self._forward_name = SUBGROUP_FORWARDING
             self._stats = stats or {}
             self._info = {s["name"]: describe(s["name"])
                           for steps in self._catalog.values() for s in steps}
@@ -899,7 +982,7 @@ if IDA_AVAILABLE:
             self._search.setPlaceholderText("Search algorithms or try enabled:true confidence:>=0.9 callee")
             self._search.setToolTip(
                 "Search names and descriptions. Combine filters such as "
-                "preset:Experimental matches:>0 time:1..5 changed:true")
+                "matches:0 downstream:>0 or preset:Experimental time:1..5")
             self._search.setClearButtonEnabled(True)
             self._search.setAccessibleName("Search algorithms")
             self._status = QtWidgets.QComboBox()
@@ -936,7 +1019,7 @@ if IDA_AVAILABLE:
             ranges = QtWidgets.QHBoxLayout()
             self._metrics = QtWidgets.QComboBox()
             for field, title in self._columns:
-                if field in ("confidence", "priority", "matches", "time", "share", "calls"):
+                if field in ("confidence", "priority", "matches", "time", "share", "calls", "downstream"):
                     self._metrics.addItem(title, field)
             ranges.addWidget(self._metrics)
             self._minimum = QtWidgets.QLineEdit()
@@ -977,12 +1060,17 @@ if IDA_AVAILABLE:
             self._status.currentTextChanged.connect(self._filter_rows)
             self._origin.currentIndexChanged.connect(self._filter_rows)
             self._changed.toggled.connect(self._filter_rows)
+            self._forward = QtWidgets.QCheckBox(
+                "Forward unmatched subgroups from code similarity to the next step")
+            self._forward.setToolTip(
+                "When unchecked, unmatched groups stop at code similarity. Removing "
+                "the step may give different results. For forwarding alone, "
+                "enable the subgroup forwarding row and move it before the target step.")
+            self._forward.clicked.connect(lambda: self._edited())
             self._other = QtWidgets.QLabel()
             self._other.setTextFormat(getattr(Qt, "TextFormat", Qt).PlainText)
             self._other.setWordWrap(True)
-            self._details = QtWidgets.QTextBrowser()
-            self._details.setAccessibleName("Algorithm details")
-            self._details.setMinimumHeight(108)
+            self._details = _AlgorithmDetails()
             note = QtWidgets.QLabel(
                 "Bold names differ from Default. Double-click confidence to edit. "
                 "Sorting never changes execution priority.")
@@ -1004,8 +1092,9 @@ if IDA_AVAILABLE:
             splitter = QtWidgets.QSplitter(getattr(Qt, "Orientation", Qt).Vertical)
             splitter.addWidget(self._tabs)
             splitter.addWidget(self._details)
-            splitter.setSizes([420, 150])
+            splitter.setSizes([400, 170])
             layout.addWidget(splitter, 1)
+            layout.addWidget(self._forward)
             layout.addWidget(self._other)
             layout.addWidget(self._empty)
             layout.addLayout(actions)
@@ -1023,20 +1112,28 @@ if IDA_AVAILABLE:
         _columns = (("name", "Algorithm"), ("confidence", "Confidence"),
                     ("priority", "Priority"), ("category", "Category"),
                     ("preset", "Preset"), ("matches", "Matches"),
-                    ("time", "Time (ms)"), ("share", "Share (%)"), ("calls", "Calls"))
+                    ("time", "Time (ms)"), ("share", "Share (%)"), ("calls", "Calls"),
+                    ("downstream", "Downstream"))
 
         def _build_list(self) -> QtWidgets.QTableWidget:
-            table = QtWidgets.QTableWidget(0, len(self._columns))
+            table = _AlgorithmTable(0, len(self._columns))
+            table.setItemDelegateForColumn(0, _AlgorithmNameDelegate(table))
+            table.setWordWrap(True)
+            table.setTextElideMode(getattr(Qt, "TextElideMode", Qt).ElideNone)
             table.setHorizontalHeaderLabels([title for _, title in self._columns])
             table.setSelectionBehavior(_select_rows())
             view = QtWidgets.QAbstractItemView
             table.setSelectionMode(getattr(view, "SelectionMode", view).SingleSelection)
             table.verticalHeader().hide()
+            vertical = table.verticalHeader()
+            vertical.setMinimumSectionSize(vertical.defaultSectionSize())
+            vertical.setSectionResizeMode(
+                getattr(QtWidgets.QHeaderView, "ResizeMode", QtWidgets.QHeaderView).ResizeToContents)
             header = table.horizontalHeader()
             _set_interactive(header)
             header.moveSection(2, 0)
             header.moveSection(2, 3)
-            for i, width in enumerate((345, 106, 76, 106, 106, 78, 90, 86, 68)):
+            for i, width in enumerate((345, 106, 76, 106, 106, 78, 90, 86, 68, 119)):
                 table.setColumnWidth(i, width)
             for column, tip in (
                 (2, "Execution priority for enabled steps"),
@@ -1045,6 +1142,8 @@ if IDA_AVAILABLE:
                 (6, "Exclusive elapsed milliseconds, excluding nested matchers"),
                 (7, "Percentage of all matches at this level, including manual matches"),
                 (8, "Number of matcher invocations in the open result"),
+                (9, "Pairs found by other matchers nested under this step at the same "
+                    "level. Counts can overlap across rows."),
             ):
                 table.horizontalHeaderItem(column).setToolTip(tip)
             header.setSectionsClickable(True)
@@ -1111,6 +1210,9 @@ if IDA_AVAILABLE:
             self._choose_metric()
 
         def _populate(self, config: dict) -> None:
+            self._forward.setChecked(next(
+                (step.get("forward_subgroups", True) for step in config["function_matching"]
+                 if step["name"] == self._similarity), True))
             flags = getattr(Qt, "ItemFlag", Qt)
             state = getattr(Qt, "CheckState", Qt)
             for key, table in (("function_matching", self._function_list),
@@ -1258,10 +1360,12 @@ if IDA_AVAILABLE:
             self._update_controls()
 
         def _update_controls(self) -> None:
-            from html import escape
-
             table = self._tabs.currentWidget()
             row = table.currentRow()
+            self._forward.setVisible(table is self._function_list)
+            self._forward.setEnabled(any(
+                entry["name"] == self._similarity and entry["enabled"]
+                for entry in self._rows[self._function_list]))
             sorted_view = table in self._sorts
             self._order.setEnabled(sorted_view)
             self._empty.setVisible(row < 0)
@@ -1283,16 +1387,13 @@ if IDA_AVAILABLE:
                     more.append(f"{name.split(':', 1)[1].strip()}  {stats['matches']} ({detail})")
             self._other.setText("Other matches in result    " + "    •    ".join(more))
             self._other.setVisible(bool(more))
-            if row < 0:
-                self._details.clear()
-            else:
-                info = self._rows[table][row]
-                fields = [("Use when", "usage"), ("Requirements", "requirements"),
-                          ("Architecture", "architecture"), ("Limitations", "limitations")]
-                self._details.setHtml(
-                    f"<b>{escape(info['name'])}</b> &nbsp; {escape(info['description'])}<br>"
-                    + "<br>".join(f"<b>{label}</b> &nbsp; {escape(info[key])}"
-                                  for label, key in fields))
+            self._details.show_row(self._rows[table][row] if row >= 0 else None)
+            active = [e["name"] for e in self._rows[self._function_list] if e["enabled"]]
+            if active and active[-1] == self._forward_name:
+                self._description.setText(
+                    "Move subgroup forwarding above another enabled function step. "
+                    "It has no effect in last place.")
+                return
             self._description.setText({
                 "Default": "Standard matching order and confidence weights.",
                 "Experimental": "Adds callee-aware hashes, AArch64 inlining "
@@ -1306,19 +1407,36 @@ if IDA_AVAILABLE:
             target = row + offset
             if row < 0 or not 0 <= target < table.rowCount():
                 return
+            self._move_row(table, row, target)
+            self._edited()
+
+        @staticmethod
+        def _move_row(table, row, target):
             table.blockSignals(True)
+            direction = 1 if target > row else -1
             for col in (0, 1):
                 item = table.takeItem(row, col)
-                table.setItem(row, col, table.takeItem(target, col))
+                for i in range(row, target, direction):
+                    table.setItem(i, col, table.takeItem(i + direction, col))
                 table.setItem(target, col, item)
             table.setCurrentCell(target, 0)
             table.blockSignals(False)
-            self._edited()
 
         def _edited(self, item=None) -> None:
             self.preset_name = "Custom"
             self._preset.setCurrentText("Custom")
-            self._render_rows(item.tableWidget() if item is not None else self._tabs.currentWidget())
+            table = item.tableWidget() if item is not None else self._tabs.currentWidget()
+            # Catalog rows start after the enabled list. A forwarder in last
+            # place would do nothing. Respect an existing position or preset.
+            if (item is not None and item.column() == 0 and item.text() == self._forward_name
+                    and item.checkState() == getattr(Qt, "CheckState", Qt).Checked):
+                rows = self._rows[table]
+                if not any(entry["enabled"] for entry in rows[item.row() + 1:]):
+                    for i, entry in enumerate(rows):
+                        if entry["enabled"] and entry["name"] == "function: address sequence":
+                            self._move_row(table, item.row(), i)
+                            break
+            self._render_rows(table)
             self._filter_rows()
 
         def _switch(self, name: str) -> None:
@@ -1342,8 +1460,7 @@ if IDA_AVAILABLE:
             else:
                 self._update_controls()
 
-        @staticmethod
-        def _selected_steps(table: QtWidgets.QTableWidget, *, strict=False) -> List[dict]:
+        def _selected_steps(self, table: QtWidgets.QTableWidget, *, strict=False) -> List[dict]:
             steps = []
             checked = getattr(Qt, "CheckState", Qt).Checked
             for row in range(table.rowCount()):
@@ -1359,7 +1476,10 @@ if IDA_AVAILABLE:
                         raise ValueError(
                             f"Enter a confidence from 0 to 1 for {item.text()}.") from None
                     continue
-                steps.append({"name": item.text(), "confidence": confidence})
+                step = {"name": item.text(), "confidence": confidence}
+                if item.text() == self._similarity and not self._forward.isChecked():
+                    step["forward_subgroups"] = False
+                steps.append(step)
             return steps
 
         def _changes(self) -> dict:

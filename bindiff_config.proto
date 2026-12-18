@@ -127,6 +127,9 @@ message Config {
   message MatchingStep {
     string name = 1;
     double confidence = 2;
+    // Code similarity passes unmatched local groups to the next step by
+    // default. Set false to run only its own comparisons.
+    optional bool forward_subgroups = 3;
   }
   // For documentation on the various algorithms, see the BinDiff manual
   // at https://zynamics.com/bindiff/manual/index.html#N2038E.

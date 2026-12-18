@@ -291,3 +291,95 @@ class TestProgressAndCancellation:
                                    progress=None) == 0
         assert (len(bindiff_module.load_matches(str(a)))
                 == len(bindiff_module.load_matches(str(b))))
+
+
+_SEQUENCE = "function: address sequence"
+_SIMILARITY = "function: code similarity"
+
+
+@pytest.fixture(scope="module")
+def subgroup_runs(bindiff_module, fixtures_dir, tmp_path_factory):
+    """Separate the handoff from the code comparison in the native engine."""
+    from bindiff.matching import preset_config
+
+    root = fixtures_dir / "mydoom"
+    primary = root / "Mydoom-vc_orig.BinExport"
+    secondary = root / "Mydoom-vc_optz.BinExport"
+    if not primary.is_file() or not secondary.is_file():
+        pytest.skip("mydoom fixture missing")
+
+    directory = tmp_path_factory.mktemp("subgroups")
+    extra = preset_config("Experimental")["function_matching"]
+    similarity = next(step for step in extra if step["name"] == _SIMILARITY)
+    previous = bindiff_module.get_config()
+    runs = {}
+    try:
+        for label, offset in (("default", None), ("before", 0), ("after", 1),
+                              ("disabled", 0), ("standalone", 0)):
+            config = preset_config("Default")
+            if offset is not None:
+                steps = config["function_matching"]
+                index = next(i for i, step in enumerate(steps)
+                             if step["name"] == _SEQUENCE)
+                if label == "standalone":
+                    step = {"name": "function: subgroup forwarding", "confidence": 0.0}
+                elif label == "disabled":
+                    step = dict(similarity, forward_subgroups=False)
+                else:
+                    step = similarity
+                steps.insert(index + offset, step)
+            bindiff_module.set_config(config)
+            output = str(directory / f"{label}.BinDiff")
+            assert bindiff_module.diff(str(primary), str(secondary), output) == 0
+            with bindiff_module.BinDiffDatabase.open(output) as db:
+                pairs = {(m.address_primary, m.address_secondary): m.algorithm
+                         for m in db}
+                runs[label] = pairs, db.algorithm_statistics()
+    finally:
+        bindiff_module.set_config(previous)
+    return runs
+
+
+def test_zero_match_step_passes_subgroups_to_next_step(subgroup_runs):
+    # On x86 code similarity cannot claim a pair itself. Its nested calls
+    # still let address sequence see groups it would otherwise miss.
+    _, before = subgroup_runs["before"]
+    _, after = subgroup_runs["after"]
+    for stats in (before, after):
+        assert stats[_SIMILARITY]["calls"] > 0
+        assert stats[_SIMILARITY]["matches"] == 0
+    assert before[_SEQUENCE]["calls"] > after[_SEQUENCE]["calls"]
+
+
+def test_subgroup_forwarding_changes_one_sequence_pair(
+        subgroup_runs, ground_truth, fixtures_dir):
+    default, _ = subgroup_runs["default"]
+    before, _ = subgroup_runs["before"]
+    after, _ = subgroup_runs["after"]
+    truth = ground_truth(fixtures_dir / "mydoom" /
+                         "Mydoom-vc_orig_vs_Mydoom-vc_optz.truth")
+    old = (0x401CF0, 0x404DB0)
+    recovered = (0x401CF0, truth[0x401CF0])
+    assert after.keys() == default.keys()
+    assert after.keys() - before.keys() == {old}
+    assert before.keys() - after.keys() == {recovered}
+    assert default[old] == after[old] == before[recovered] == _SEQUENCE
+
+
+def test_forwarding_can_be_isolated_in_one_process(subgroup_runs):
+    default, _ = subgroup_runs["default"]
+    before, combined = subgroup_runs["before"]
+    disabled, without = subgroup_runs["disabled"]
+    standalone, stats = subgroup_runs["standalone"]
+    # A step that consumes groups without forwarding them can also stop
+    # calls from earlier steps. Removing the step would bypass it instead.
+    assert (0x401CF0, 0x404DB0) in disabled
+    assert disabled.keys() < default.keys()
+    assert without[_SEQUENCE]["calls"] < combined[_SEQUENCE]["calls"]
+    assert standalone == before
+    assert without[_SIMILARITY]["downstream"] == 0
+    assert combined[_SIMILARITY]["downstream"] == 5
+    forwarding = stats["function: subgroup forwarding"]
+    assert forwarding["matches"] == 0
+    assert forwarding["downstream"] == combined[_SIMILARITY]["downstream"]
+    assert _SIMILARITY not in stats

@@ -232,7 +232,8 @@ absl::Status DatabaseWriter::PrepareDatabase() {
       database_.Execute("DROP TABLE IF EXISTS algorithm_runtime"));
   ABSL_RETURN_IF_ERROR(database_.Execute(
       "CREATE TABLE algorithm_runtime (name TEXT PRIMARY KEY, "
-      "elapsed_ns INTEGER NOT NULL, invocations INTEGER NOT NULL)"));
+      "elapsed_ns INTEGER NOT NULL, invocations INTEGER NOT NULL, "
+      "downstream_matches INTEGER NOT NULL)"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS loadsite"));
   ABSL_RETURN_IF_ERROR(
       database_.Execute("DROP TABLE IF EXISTS inlinedfunction"));
@@ -708,11 +709,12 @@ absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
           ABSL_ASSIGN_OR_RETURN(
               auto runtime,
               database_.Statement(
-                  "INSERT INTO algorithm_runtime VALUES (?,?,?)"));
+                  "INSERT INTO algorithm_runtime VALUES (?,?,?,?)"));
           for (const auto& [name, stats] : call_graph1.algorithm_runtimes()) {
             ABSL_RETURN_IF_ERROR(runtime.BindText(name.c_str())
                                      .BindInt64(stats.elapsed_ns)
                                      .BindInt64(stats.invocations)
+                                     .BindInt64(stats.downstream_matches)
                                      .Execute());
             runtime.Reset();
           }

@@ -926,3 +926,25 @@ def test_matching_snapshot_rejects_empty_before_starting_worker_diff(tmp_path):
         interpreter=Path(sys.executable), timeout=60)
     assert not result.ok
     assert result.message.startswith("ValueError:")
+
+
+@pytest.mark.requires_extension
+@pytest.mark.e2e
+@pytest.mark.parametrize("forward", [False, True])
+def test_forwarding_option_survives_worker_snapshot(insider_pair, tmp_path, forward):
+    from bindiff import BinDiffDatabase
+    from bindiff.matching import CODE_SIMILARITY, preset_config
+    from ida_plugin.diff_runner import worker_arguments
+
+    config = preset_config("Experimental")
+    step = next(s for s in config["function_matching"] if s["name"] == CODE_SIMILARITY)
+    step["forward_subgroups"] = forward
+    output = tmp_path / "handoff.BinDiff"
+    args = worker_arguments(*insider_pair, output, matching_config=config)
+    step["forward_subgroups"] = not forward
+    result = run_headless(args, interpreter=Path(sys.executable), timeout=60)
+    assert result.ok, result.message
+    with BinDiffDatabase.open(str(output)) as db:
+        row = db.algorithm_statistics()[CODE_SIMILARITY]
+        assert row["matches"] == 0
+        assert (row["downstream"] > 0) == forward

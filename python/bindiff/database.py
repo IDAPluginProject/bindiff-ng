@@ -365,19 +365,24 @@ class BinDiffDatabase:
             "SELECT id, name FROM functionalgorithm")}
 
     def algorithm_statistics(self) -> dict:
-        """Return match count, percentage, exclusive milliseconds and calls by name.
+        """Return direct matches, share, exclusive time, calls and downstream pairs.
 
         Attribution follows the current result, including manual edits. Shares
         use separate function and basic-block totals, including implicit steps.
-        Timings describe the original run and are absent in older databases.
+        Runtime counters describe the original run. Downstream counts pairs
+        made by other nested algorithms at the same level. Multiple enclosing
+        steps can see the same pair. Unrecorded counters are None.
         """
         tables = {row[0] for row in self._connection.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         timings = {}
         if "algorithm_runtime" in tables:
-            timings = {name: (ns / 1_000_000, calls)
-                       for name, ns, calls in self._connection.execute(
-                           "SELECT name, elapsed_ns, invocations FROM algorithm_runtime")}
+            columns = {row[1] for row in self._connection.execute(
+                "PRAGMA table_info(algorithm_runtime)")}
+            field = "downstream_matches" if "downstream_matches" in columns else "NULL"
+            timings = {name: (ns / 1_000_000, calls, downstream)
+                       for name, ns, calls, downstream in self._connection.execute(
+                           f"SELECT name, elapsed_ns, invocations, {field} FROM algorithm_runtime")}
         stats = {}
         for table in ("function", "basicblock"):
             if table not in tables or table + "algorithm" not in tables:
@@ -393,9 +398,9 @@ class BinDiffDatabase:
             """).fetchall()
             total = sum(n for _, n in counts)
             for name, n in counts:
-                elapsed, calls = timings.get(name, (None, None))
+                elapsed, calls, downstream = timings.get(name, (None, None, None))
                 stats[name] = dict(matches=n, share=100.0 * n / total if total else 0.0,
-                                   time=elapsed, calls=calls)
+                                   time=elapsed, calls=calls, downstream=downstream)
         return stats
 
     # -- writing ------------------------------------------------------------

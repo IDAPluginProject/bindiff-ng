@@ -42,11 +42,18 @@ _FUNCTIONS = {
         "Position-independent code and recoverable helper bodies.",
         "Large or unresolved helpers cannot be expanded in the same way.",
         "Try when the compiler outlined repeated instruction sequences.", _ARM),
+    "subgroup forwarding": _info(
+        _CG, "Passes unmatched local groups to the next function step.",
+        "An enabled step immediately after this one and candidates on both sides.",
+        "Never claims a direct match. Smaller groups can also produce false matches.",
+        "Place before address sequence to try local ranks before global ranks."),
     "code similarity": _info(
         "Bytes", "Compares normalized instruction sequences after expanding small helpers.",
         "Position-independent instructions. Similarity candidates need at least four words.",
         "Near ties fail the mutual best-match test. Identical copies can pair by order.",
-        "Run before positional steps to recover similar code after small edits.", _ARM),
+        "Run before positional steps to recover similar code after small edits. "
+        "Subgroup forwarding also works when code cannot be compared.",
+        "AArch64 for similarity, all architectures for forwarding"),
     "edges flowgraph MD index": _info(
         _CG, "Compares both endpoint functions of a call by their internal graph shapes.",
         _CALLS + " Function flow graphs supply the indices.",
@@ -262,7 +269,7 @@ def matches_query(query: str, row: dict) -> bool:
                     return False
             elif not term:
                 return False
-            elif field in ("confidence", "priority", "matches", "time", "share", "calls"):
+            elif field in ("confidence", "priority", "matches", "time", "share", "calls", "downstream"):
                 if not _numeric(row.get(field), term):
                     return False
             elif field in ("enabled", "changed"):

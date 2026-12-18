@@ -96,6 +96,38 @@ void Consider(Candidate* candidate, int other, double similarity) {
   }
 }
 
+bool ForwardSubgroup(
+    const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
+    const FlowGraphs& flow_graphs_1, const FlowGraphs& flow_graphs_2,
+    MatchingContext& context, MatchingSteps& matching_steps,
+    const MatchingStepsFlowGraph& default_steps) {
+  // The next step already gets its own whole-program pass. A local group
+  // can have identical contents but is a separate comparison.
+  if (matching_steps.empty() || &flow_graphs_1 == &context.primary_flow_graphs_) {
+    return false;
+  }
+  FlowGraphs rest_1, rest_2;
+  for (FlowGraph* graph : flow_graphs_1) {
+    if (!graph->GetFixedPoint()) {
+      rest_1.insert(graph);
+    }
+  }
+  for (FlowGraph* graph : flow_graphs_2) {
+    if (!graph->GetFixedPoint()) {
+      rest_2.insert(graph);
+    }
+  }
+  if (rest_1.empty() || rest_2.empty()) {
+    return false;
+  }
+  MatchingStep* next = matching_steps.front();
+  const bool discovered = context.timer_.Run(
+      next, primary_parent, secondary_parent, rest_1, rest_2, context,
+      matching_steps, default_steps);
+  matching_steps.push_front(next);
+  return discovered;
+}
+
 }  // namespace
 
 double GetWordSimilarity(const std::vector<uint32_t>& one,
@@ -229,30 +261,22 @@ bool MatchingStepCodeSimilarity::FindFixedPoints(
     discovered = true;
   }
 
-  // Leave what could not be told apart to the remaining steps.
-  if (!matching_steps.empty()) {
-    FlowGraphs rest_1, rest_2;
-    for (FlowGraph* flow_graph : flow_graphs_1) {
-      if (!flow_graph->GetFixedPoint()) {
-        rest_1.insert(flow_graph);
-      }
-    }
-    for (FlowGraph* flow_graph : flow_graphs_2) {
-      if (!flow_graph->GetFixedPoint()) {
-        rest_2.insert(flow_graph);
-      }
-    }
-    const bool handed_a_group =
-        &flow_graphs_1 != &context.primary_flow_graphs_;
-    if (handed_a_group && !rest_1.empty() && !rest_2.empty()) {
-      MatchingStep* next_step = matching_steps.front();
-      discovered |= context.timer_.Run(next_step, primary_parent,
-                                       secondary_parent, rest_1, rest_2,
-                                       context, matching_steps, default_steps);
-      matching_steps.push_front(next_step);
-    }
+  if (forward_subgroups_) {
+    discovered |= ForwardSubgroup(primary_parent, secondary_parent,
+                                  flow_graphs_1, flow_graphs_2, context,
+                                  matching_steps, default_steps);
   }
   return discovered;
+}
+
+bool MatchingStepSubgroupForwarding::FindFixedPoints(
+    const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
+    FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+    MatchingContext& context, MatchingSteps& matching_steps,
+    const MatchingStepsFlowGraph& default_steps) {
+  matching_steps.pop_front();
+  return ForwardSubgroup(primary_parent, secondary_parent, flow_graphs_1,
+                         flow_graphs_2, context, matching_steps, default_steps);
 }
 
 }  // namespace security::bindiff

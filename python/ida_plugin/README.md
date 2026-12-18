@@ -55,12 +55,13 @@ Default. You can also combine search terms and column filters.
 | --- | --- |
 | `enabled:true confidence:>=0.9 callee` | Enabled steps with a weight of at least 0.9 and a fuzzy match for callee |
 | `category:"Call graph" matches:>0` | Call graph steps credited with matches in the open result |
+| `matches:0 downstream:>0` | Steps that enabled nested matches without taking direct credit |
 | `time:>=1 share:<5` | Steps that took at least one millisecond and account for under 5% of matches |
 | `priority:1..5 changed:true` | Changes among the first five enabled steps |
 | `preset:experimental architecture:AArch64` | Experimental steps specific to AArch64 |
 
 Numeric filters accept comparisons and inclusive ranges for `priority`,
-`confidence`, `matches`, `time`, `share` and `calls`. Click a column to
+`confidence`, `matches`, `time`, `share`, `calls` and `downstream`. Click a column to
 sort the view. Sorting and filtering preserve execution order and hidden
 settings. Choose **Clear filters** and **Priority order** before moving rows.
 
@@ -69,9 +70,22 @@ Check the steps you want, keeping at least one enabled on each tab. Use
 **Move up** and **Move down** to change priority. Double-click a confidence
 to set a weight between 0 and 1.
 
+To try a step on smaller groups of unmatched functions first, search for
+`name:subgroup` and enable **function: subgroup forwarding**. When enabled
+from the end of the list, it moves before **function: address sequence**
+if that step is enabled. To choose a different target, clear the filters
+and move it immediately above your preferred step. Forwarding alone never
+claims pairs and has no effect at the end of the list.
+
+**Experimental** already forwards unmatched groups from **code similarity**.
+Use the checkbox below the Functions table to switch that behavior off
+while keeping similarity enabled. Unmatched groups then stop at that step.
+Removing the step can give different results. Forwarding works even on
+architectures where the matcher cannot compare instruction sequences.
+
 Click **OK** to save. **Compare** and **Compare again** both pass the
-selected lists, order and weights to a new worker. A comparison already
-running keeps its original settings. **Cancel** discards edits. To switch
+selected lists, order, weights and forwarding options to a new worker.
+A comparison already running keeps its original settings. **Cancel** discards edits. To switch
 back to the built-in order, click **Restore Defaults** and then **OK**.
 You can still select **Custom** to return to your saved edits.
 
@@ -89,18 +103,22 @@ describe the open result, even when you switch presets.
 - **Matches** counts pairs currently credited to each step. **Share** divides
   that count by all matched functions or all matched blocks on the respective
   tab. Manual and automatic propagation matches count toward those totals.
+- **Downstream** counts pairs other matchers found while nested under this
+  step at the same level. One pair can count for multiple ancestors. These
+  counts overlap and do not measure the gain over disabling a step.
 - **Time (ms)** measures elapsed time inside the matcher, excluding time in
   nested matchers. **Calls** counts invocations, including retries on smaller
   groups. Export, file I/O and work outside the timed steps are excluded.
 - An incremental run can retain earlier pairs. Editing a match can change
-  its attribution. Time and calls still describe the run that wrote the file.
+  its attribution. Downstream, time and calls describe the original run.
   Older results lack timings. A dash means unavailable and numeric filters
   skip those values.
 
 The Python equivalent is `BinDiffDatabase.algorithm_statistics()`. Its
 keys are full algorithm names and each value contains `matches`, `share`,
-`time` and `calls`. The optional SQLite table `algorithm_runtime` stores
-exclusive elapsed nanoseconds and invocation counts.
+`time`, `calls` and `downstream`. The optional SQLite table `algorithm_runtime`
+stores exclusive elapsed nanoseconds, invocation counts and `downstream_matches`.
+Earlier results can have timings without downstream counts.
 
 ## Lenses
 

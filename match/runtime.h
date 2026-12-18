@@ -26,6 +26,7 @@ namespace security::bindiff {
 struct AlgorithmRuntime {
   int64_t elapsed_ns = 0;
   int64_t invocations = 0;
+  int64_t downstream_matches = 0;
 };
 using AlgorithmRuntimes = std::map<std::string, AlgorithmRuntime>;
 
@@ -41,6 +42,7 @@ class MatchingTimer {
         : timer_(timer),
           entry_(timer.entries_[name]),
           parent_(timer.current_),
+          block_(name.compare(0, 11, "basicBlock:") == 0),
           start_(Clock::now()) {
       timer.current_ = this;
     }
@@ -60,9 +62,11 @@ class MatchingTimer {
     }
 
    private:
+    friend class MatchingTimer;
     MatchingTimer& timer_;
     AlgorithmRuntime& entry_;
     Scope* parent_;
+    bool block_;
     typename Clock::time_point start_;
     typename Clock::duration children_{};
   };
@@ -71,6 +75,23 @@ class MatchingTimer {
   bool Run(Step* step, Args&&... args) {
     Scope scope(*this, step->name());
     return step->FindFixedPoints(std::forward<Args>(args)...);
+  }
+
+  // Called once per successful insertion. The active step owns the pair.
+  // Count each distinct enclosing algorithm once, stopping at the boundary
+  // between block and function matching. Stacks are short, so scan them
+  // directly rather than allocate a set for every pair.
+  void RecordMatch() {
+    if (!current_) return;
+    for (Scope* ancestor = current_->parent_;
+         ancestor && ancestor->block_ == current_->block_;
+         ancestor = ancestor->parent_) {
+      Scope* inner = current_;
+      while (&inner->entry_ != &ancestor->entry_) {
+        inner = inner->parent_;
+      }
+      if (inner == ancestor) ++ancestor->entry_.downstream_matches;
+    }
   }
 
   AlgorithmRuntimes Take() { return std::exchange(entries_, {}); }

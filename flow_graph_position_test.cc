@@ -1961,6 +1961,73 @@ TEST_F(CodeSimilarityStepTest, CodeInPlaceIsNotGivenAwayToOtherCode) {
   config::Proto().mutable_function_matching()->RemoveLast();
 }
 
+TEST_F(CodeSimilarityStepTest, ForwardsUnmatchedGroupButNotWholeProgram) {
+  // Three shared words out of six suffice for a positional match, but
+  // code similarity cannot claim the pair on its own.
+  LoadedBinary primary({{0x1000, {kA, kB, kC, kD, kE, kRet}}});
+  LoadedBinary secondary({{0x5000, {kA, kB, kH, kI, kJ, kRet}}});
+  FlowGraphs left = primary.flow_graphs();
+  FlowGraphs right = secondary.flow_graphs();
+  FixedPoints fixed_points;
+  MatchingContext context(primary.call_graph(), secondary.call_graph(), left,
+                          right, fixed_points);
+  MatchingStepCodeSimilarity similarity;
+  MatchingStepSequence sequence;
+  const auto match = [&](FlowGraphs& first, FlowGraphs& second) {
+    MatchingSteps steps = {&similarity, &sequence};
+    return similarity.FindFixedPoints(nullptr, nullptr, first, second, context,
+                                      steps, {});
+  };
+
+  EXPECT_FALSE(match(left, right));
+  ASSERT_TRUE(fixed_points.empty());
+
+  // Even if the group contains every function, it is a local comparison.
+  FlowGraphs group_left = left;
+  FlowGraphs group_right = right;
+  EXPECT_TRUE(match(group_left, group_right));
+  ASSERT_EQ(fixed_points.size(), 1);
+  EXPECT_EQ(fixed_points.begin()->GetMatchingStep(), sequence.name());
+}
+
+TEST_F(CodeSimilarityStepTest, ForwardingCanRunIndependentlyOfSimilarity) {
+  LoadedBinary primary({{0x1000, {kA, kB, kC, kD, kE, kRet}}});
+  LoadedBinary secondary({{0x5000, {kA, kB, kH, kI, kJ, kRet}}});
+  FlowGraphs left = primary.flow_graphs();
+  FlowGraphs right = secondary.flow_graphs();
+  FixedPoints fixed_points;
+  MatchingContext context(primary.call_graph(), secondary.call_graph(), left,
+                          right, fixed_points);
+  MatchingStepCodeSimilarity similarity(/*forward_subgroups=*/false);
+  MatchingStepSubgroupForwarding forward;
+  MatchingStepSequence sequence;
+  FlowGraphs group_left = left;
+  FlowGraphs group_right = right;
+  MatchingSteps steps = {&similarity, &sequence};
+  EXPECT_FALSE(similarity.FindFixedPoints(nullptr, nullptr, group_left,
+                                          group_right, context, steps, {}));
+  steps = {&forward, &sequence};
+  EXPECT_FALSE(forward.FindFixedPoints(nullptr, nullptr, left, right, context,
+                                       steps, {}));
+  steps = {&forward};
+  EXPECT_FALSE(forward.FindFixedPoints(nullptr, nullptr, group_left, group_right,
+                                       context, steps, {}));
+  ASSERT_TRUE(fixed_points.empty());
+
+  steps = {&forward, &sequence};
+  EXPECT_TRUE(forward.FindFixedPoints(nullptr, nullptr, group_left, group_right,
+                                      context, steps, {}));
+  ASSERT_EQ(fixed_points.size(), 1);
+  EXPECT_EQ(fixed_points.begin()->GetMatchingStep(), sequence.name());
+}
+
+TEST_F(CodeSimilarityStepTest, StandaloneForwardingDoesNotMatchIdenticalCode) {
+  LoadedBinary primary({{0x1000, {kA, kB, kC, kD, kE, kRet}}});
+  LoadedBinary secondary({{0x5000, {kA, kB, kC, kD, kE, kRet}}});
+  EXPECT_THAT(Match<MatchingStepSubgroupForwarding>(primary, secondary),
+              ::testing::IsEmpty());
+}
+
 // The steps that go by position do not match two functions that have next to
 // nothing in common.
 TEST_F(CodeSimilarityStepTest, PositionAloneIsNotEnough) {

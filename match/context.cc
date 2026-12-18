@@ -133,6 +133,7 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
     assert(false && "inconsistent fixed point data");
     return std::make_pair(fixed_points_.end(), false);
   }
+  timer_.RecordMatch();
   auto* new_fixed_point = const_cast<FixedPoint*>(&*insert_position.first);
   fixed_points_by_primary_[primary->GetEntryPointAddress()] = new_fixed_point;
   fixed_points_by_secondary_[secondary->GetEntryPointAddress()] =

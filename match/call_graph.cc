@@ -792,6 +792,7 @@ MatchingSteps GetDefaultMatchingSteps() {
              new MatchingStepHashWithCallees(),
              new MatchingStepHashWithInlinedCallees(),
              new MatchingStepCodeSimilarity(),
+             new MatchingStepSubgroupForwarding(),
              new MatchingStepFunctionStringReferences(),
              new MatchingStepFunctionInstructionCount(),
              new MatchingStepSequence(),
@@ -812,9 +813,16 @@ MatchingSteps GetDefaultMatchingSteps() {
   //
   // Confidence is read from a snapshot the config rebuilds, so changing a
   // value takes effect on the next diff as well.
+  static auto* const similarity_only =
+      new MatchingStepCodeSimilarity(/*forward_subgroups=*/false);
   MatchingSteps matching_steps;
   {
     for (const auto& step : config::Proto().function_matching()) {
+      if (step.name() == similarity_only->name() &&
+          step.has_forward_subgroups() && !step.forward_subgroups()) {
+        matching_steps.push_back(similarity_only);
+        continue;
+      }
       if (auto found = algorithms->find(step.name());
           found != algorithms->end()) {
         matching_steps.push_back(found->second);

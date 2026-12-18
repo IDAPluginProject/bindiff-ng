@@ -83,7 +83,11 @@ def test_write_failure_keeps_previous_selection(path, monkeypatch, bindiff_modul
 def test_plugin_starts_worker_with_persisted_lists(path, monkeypatch, bindiff_module, seed):
     from bindiff import ida_env
 
-    settings.save("Custom", customized(), None)
+    config = matching.preset_config("Experimental")
+    steps = config[matching.FUNCTION]
+    next(s for s in steps if s["name"] == matching.CODE_SIMILARITY)["forward_subgroups"] = False
+    steps.insert(1, {"name": matching.SUBGROUP_FORWARDING, "confidence": 0.0})
+    settings.save("Custom", config, None)
     bindiff_module.reset_config()
     monkeypatch.setattr(ida_env, "qt_widgets_usable", lambda: True)
     monkeypatch.setitem(sys.modules, "ida_idaapi",
@@ -101,5 +105,5 @@ def test_plugin_starts_worker_with_persisted_lists(path, monkeypatch, bindiff_mo
     monkeypatch.setattr("threading.Thread", thread)
     plugin._start_compare("test", "a", "b", "out", seed)
     argv = thread.call_args.kwargs["args"][0]
-    assert json.loads(argv[argv.index("--matching-json") + 1]) == customized()
+    assert json.loads(argv[argv.index("--matching-json") + 1]) == config
     assert ("--keep" in argv) == bool(seed)

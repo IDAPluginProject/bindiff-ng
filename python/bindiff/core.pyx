@@ -22,7 +22,9 @@ def get_config() -> dict:
     bindiff.json. The keys that decide what the differ actually does are
     "function_matching" and "basic_block_matching": ordered lists of
     {"name": ..., "confidence": ...}. A step whose name is absent from the list
-    is not run.
+    is not run. On "function: code similarity", forward_subgroups defaults
+    to True. Use "function: subgroup forwarding" to hand unmatched local
+    groups to the next step independently of code similarity.
     """
     return json.loads(core_types.GetConfigJson().decode('utf-8'))
 

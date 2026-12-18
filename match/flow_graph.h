@@ -132,6 +132,7 @@ bool FindFixedPointsBasicBlockInternal(FlowGraph* primary, FlowGraph* secondary,
       continue;
     }
 
+    context->timer_.RecordMatch();
     ++i;
     fix_points_discovered = true;
   }
@@ -215,6 +216,7 @@ bool FindFixedPointsBasicBlockEdgeInternal(
         fixed_point->Add(boost::target(edge1, flow_graph1->GetGraph()),
                          boost::target(edge2, flow_graph2->GetGraph()), name) !=
             fixed_point->GetBasicBlockFixedPoints().end()) {
+      context->timer_.RecordMatch();
       fixed_points_discovered = true;
     }
     ++i;

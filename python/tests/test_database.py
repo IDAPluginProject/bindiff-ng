@@ -324,7 +324,7 @@ def test_algorithm_statistics_timing_and_legacy_results(diffed, tmp_path):
         raw.execute("DROP TABLE IF EXISTS algorithm_runtime")
     with BinDiffDatabase.open(str(path)) as db:
         legacy = db.algorithm_statistics()
-        assert all(row["time"] is None and row["calls"] is None
+        assert all(row["downstream"] is None and row["time"] is None and row["calls"] is None
                    for row in legacy.values())
     with sqlite3.connect(path) as raw:
         raw.execute("CREATE TABLE algorithm_runtime(name TEXT PRIMARY KEY, "
@@ -337,6 +337,7 @@ def test_algorithm_statistics_timing_and_legacy_results(diffed, tmp_path):
         row = stats["function: name hash matching"]
         assert row["time"] == pytest.approx(1.234567)
         assert row["calls"] == 3
+        assert row["downstream"] is None
         assert row["matches"] == legacy["function: name hash matching"]["matches"]
         assert stats["basicBlock: entry point matching"]["share"] == 0
         assert stats["basicBlock: entry point matching"]["time"] is None
@@ -356,5 +357,6 @@ def test_real_algorithm_timing_survives_reopening_and_incremental(
             measured = [row for name, row in stats.items()
                         if name.startswith(prefix) and row["calls"]]
             assert measured, (prefix, incremental)
+            assert all(row["downstream"] >= 0 for row in measured)
             assert all(row["time"] >= 0 for row in measured)
             assert sum(row["time"] for row in measured) > 0

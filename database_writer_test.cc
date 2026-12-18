@@ -138,6 +138,31 @@ TEST(MatchingTimerTest, NestedCallsAreExclusiveAndRepeatedDiffsStartFresh) {
   EXPECT_TRUE(timer.Take().empty());
 }
 
+TEST(MatchingTimerTest, DownstreamCountsDistinctAncestorsAtTheSameLevel) {
+  MatchingTimer<TestClock> timer;
+  using Scope = MatchingTimer<TestClock>::Scope;
+  {
+    Scope outer(timer, "function: outer");
+    timer.RecordMatch();
+    Scope middle(timer, "function: middle");
+    Scope recursive(timer, "function: outer");
+    timer.RecordMatch();  // Middle gets credit, outer already owns this pair.
+    Scope leaf(timer, "function: leaf");
+    timer.RecordMatch();  // Once for outer, once for middle.
+    Scope block(timer, "basicBlock: parent");
+    timer.RecordMatch();  // No function gets credit for block matches.
+    Scope nested(timer, "basicBlock: child");
+    timer.RecordMatch();
+  }
+  const auto stats = timer.Take();
+  EXPECT_EQ(stats.at("function: outer").downstream_matches, 1);
+  EXPECT_EQ(stats.at("function: middle").downstream_matches, 2);
+  EXPECT_EQ(stats.at("function: leaf").downstream_matches, 0);
+  EXPECT_EQ(stats.at("basicBlock: parent").downstream_matches, 1);
+  EXPECT_EQ(stats.at("basicBlock: child").downstream_matches, 0);
+  EXPECT_TRUE(timer.Take().empty());
+}
+
 TEST_F(BinDiffTest, WritesRuntimeForBothMatchingLevels) {
   SetUpBasicFunctions();
   MatchingContext context(primary_->call_graph, secondary_->call_graph,
@@ -157,7 +182,8 @@ TEST_F(BinDiffTest, WritesRuntimeForBothMatchingLevels) {
       auto stmt,
       database.Statement(
           "SELECT count(DISTINCT substr(name,1,instr(name,':')-1)) "
-          "FROM algorithm_runtime WHERE invocations>0 AND elapsed_ns>=0"));
+          "FROM algorithm_runtime WHERE invocations>0 AND elapsed_ns>=0 "
+          "AND downstream_matches>=0"));
   ASSERT_THAT(stmt.Execute(), IsOk());
   int levels = 0;
   stmt.Into(&levels);
