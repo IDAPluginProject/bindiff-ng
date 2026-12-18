@@ -21,9 +21,8 @@ def test_versions_and_manifest_agree():
     assert str(Path.home()) not in text
 
 
-def test_about_and_credits(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PySide6")
+@pytest.mark.standalone_qt
+def test_about_and_credits(standalone_qt):
     from PySide6 import QtCore, QtGui, QtWidgets
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

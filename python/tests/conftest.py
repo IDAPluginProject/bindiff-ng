@@ -6,6 +6,7 @@ interpreter, so it must have been compiled against that interpreter -- an
 extension built elsewhere will not import.
 """
 
+import importlib.util
 import os
 import pathlib
 import sys
@@ -42,6 +43,9 @@ if PACKAGE_DIR and os.path.isdir(PACKAGE_DIR):
 
 def pytest_configure(config):
     config.addinivalue_line(
+        "markers", "standalone_qt: exercises offscreen widgets outside the IDA runtime"
+    )
+    config.addinivalue_line(
         "markers", "requires_extension: needs the compiled bindiff extension"
     )
     config.addinivalue_line(
@@ -54,6 +58,17 @@ def pytest_configure(config):
         "markers",
         "requires_binexport: needs BinExport's IDA plugin installed; run the "
         "harness with --with-binexport")
+
+
+@pytest.fixture
+def standalone_qt(monkeypatch):
+    # IDA's bundled PySide6 imports ida_kernwin on import. Before kernel
+    # startup that can terminate the process before importorskip can catch it.
+    spec = importlib.util.find_spec("PySide6")
+    if spec and spec.origin and (pathlib.Path(spec.origin).parents[1] / "ida_kernwin.py").is_file():
+        pytest.skip("IDA's GUI-only Qt binding needs the standalone Qt test pass")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
 
 
 @pytest.fixture(scope="session")

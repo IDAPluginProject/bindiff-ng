@@ -6,13 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-pytestmark = pytest.mark.requires_extension
+pytestmark = [pytest.mark.requires_extension, pytest.mark.standalone_qt]
 
 
 @pytest.fixture
-def ui(monkeypatch, bindiff_module):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PySide6")
+def ui(monkeypatch, bindiff_module, standalone_qt):
     from PySide6 import QtCore, QtGui, QtWidgets
     from bindiff import ida_env
 

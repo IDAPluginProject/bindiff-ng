@@ -278,7 +278,20 @@ case "$CMD" in
     run_in_container "$SETUP_CMD"$'\n'"$BUILD_CMD"$'\n'"$BINEXPORT_CMD"$'\n'"cd /work && $IDA_PYTHON -m pytest python/tests -v -p no:cacheprovider $(quote_args "${EXTRA[@]}")" -T
     ;;
   all)
-    run_in_container "$SETUP_CMD"$'\n'"$BUILD_CMD"$'\n'"$BINEXPORT_CMD"$'\n'"cd $CONTAINER_BUILD_DIR && ctest --output-on-failure -R '^[A-Z]'"$'\n'"cd /work && $IDA_PYTHON -m pytest python/tests -v -p no:cacheprovider" -T
+    # The IDA Qt binding can abort before kernel startup. Run the widget
+    # tests in a fresh process with standalone Qt, using the same extension.
+    read -r -d '' TEST_CMD <<EOF || true
+cd $CONTAINER_BUILD_DIR
+ctest --output-on-failure -R '^[A-Z]'
+cd /work
+$IDA_PYTHON -m pytest python/tests -v -p no:cacheprovider -m 'not standalone_qt'
+unset LD_LIBRARY_PATH
+export PYTHONPATH=/work/python:/work
+$IDA_PYTHON -m pip install --quiet --disable-pip-version-check PySide6-Essentials
+$IDA_PYTHON -c 'from PySide6 import QtWidgets'
+$IDA_PYTHON -m pytest python/tests -v -p no:cacheprovider -m standalone_qt
+EOF
+    run_in_container "$SETUP_CMD"$'\n'"$BUILD_CMD"$'\n'"$BINEXPORT_CMD"$'\n'"$TEST_CMD" -T
     ;;
   shell)
     run_in_container "$SETUP_CMD"$'\n'"$BUILD_CMD"$'\n'"$BINEXPORT_CMD"$'\n'"exec bash"
