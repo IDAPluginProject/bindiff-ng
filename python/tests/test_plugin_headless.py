@@ -10,7 +10,7 @@ import ida_plugin.bindiff_plugin as plugin
 def test_action_ids_are_unchanged():
     expected = {
         "bindiff:main", "bindiff:diff_database", "bindiff:compare_again",
-        "bindiff:load_results",
+        "bindiff:load_results", "bindiff:compare_snapshot",
         "bindiff:save_results", "bindiff:show_matched", "bindiff:show_statistics",
         "bindiff:show_primary_unmatched", "bindiff:show_secondary_unmatched",
         "bindiff:match_delete", "bindiff:confirm_matches",
@@ -19,9 +19,9 @@ def test_action_ids_are_unchanged():
         "bindiff:import_symbols_comments_global",
         "bindiff:primary_unmatched_add_match", "bindiff:secondary_unmatched_add_match",
         "bindiff:primary_unmatched_copy_address", "bindiff:secondary_unmatched_copy_address",
-        "bindiff:port_comments", "bindiff:copy_primary_address",
+        "bindiff:port_globals", "bindiff:port_names", "bindiff:port_comments", "bindiff:copy_primary_address",
         "bindiff:copy_secondary_address", "bindiff:view_flow_graphs",
-        "bindiff:configure_algorithms",
+        "bindiff:configure_algorithms", "bindiff:browser_sync",
     }
     found = {value for name, value in vars(plugin).items()
              if name.startswith("ACTION_") and isinstance(value, str)}

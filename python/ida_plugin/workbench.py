@@ -585,6 +585,11 @@ if IDA_AVAILABLE:
             self._review.setToolTip(
                 "Select the matches whose name here would be replaced.")
             self._review.clicked.connect(lambda _c=False: on_review())
+            self._names_only = QtWidgets.QCheckBox("Function names only")
+            self._names_only.setToolTip(
+                "Skip all comments, stack variable names and types.")
+            self._writes = 0
+            self._names_only.toggled.connect(self._update_port_label)
             self._port = QtWidgets.QPushButton("Port names + comments")
             self._port.clicked.connect(lambda _c=False: on_port())
 
@@ -603,7 +608,10 @@ if IDA_AVAILABLE:
             row.addWidget(self._review)
             row.addWidget(self._port)
             column.addLayout(row)
-            column.addWidget(caption)
+            options = QtWidgets.QHBoxLayout()
+            options.addWidget(caption, 1)
+            options.addWidget(self._names_only)
+            column.addLayout(options)
 
         def threshold(self) -> float:
             return self._slider.value() / 100.0
@@ -623,8 +631,16 @@ if IDA_AVAILABLE:
             self._review.setVisible(bool(replaces))
             wanted = set(target_ids)
             writes = sum(1 for port in preview.ports if port.match_id in wanted)
-            self._port.setText(f"Port {_plural(writes, 'name')} + comments")
+            self._writes = writes
+            self._update_port_label()
             self._port.setEnabled(bool(writes))
+
+        def names_only(self) -> bool:
+            return self._names_only.isChecked()
+
+        def _update_port_label(self) -> None:
+            suffix = " only" if self.names_only() else " + comments"
+            self._port.setText(f"Port {_plural(self._writes, 'name')}{suffix}")
 
     class UnmatchedPage(QtWidgets.QWidget):
         """One side's unmatched functions, or why there are none to show.
@@ -1201,6 +1217,11 @@ if IDA_AVAILABLE:
                 (self._port_label(), actions.PORT,
                  lambda: self._handlers["port"](self._current_threshold(),
                                                 self.selected_ids())),
+                ("Port function names only", actions.PORT,
+                 lambda: self._handlers["port"](self._current_threshold(),
+                                                self.selected_ids(), names_only=True)),
+                ("Review global names…", actions.PORT,
+                 lambda: self._handlers["port_globals"]()),
                 ("Restore previous name", actions.RESTORE_NAME,
                  lambda: self._handlers["restore_name"]()),
                 None,
@@ -1269,7 +1290,7 @@ if IDA_AVAILABLE:
                            if row.match_id in wanted)
             label = f"Port {_plural(len(ids), 'name')}"
             return label + (f" + {_plural(comments, 'comment')}"
-                            if comments else "") + "…"
+                            if comments else " + comments") + "…"
 
         # -- porting ---------------------------------------------------------
 
@@ -1306,5 +1327,8 @@ if IDA_AVAILABLE:
                     break
 
         def _on_port(self) -> None:
-            self._handlers["port"](self._current_threshold(),
-                                   self._port_targets())
+            port = self._handlers["port"]
+            if self._footer.names_only():
+                port(self._current_threshold(), self._port_targets(), names_only=True)
+            else:
+                port(self._current_threshold(), self._port_targets())

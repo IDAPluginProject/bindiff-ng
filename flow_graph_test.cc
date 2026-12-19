@@ -26,6 +26,8 @@
 #include "third_party/absl/status/statusor.h"
 #include "third_party/zynamics/bindiff/call_graph.h"
 #include "third_party/zynamics/bindiff/config.h"
+#include "third_party/zynamics/bindiff/differ.h"
+#include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/instruction.h"
 #include "third_party/zynamics/bindiff/test_util.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
@@ -95,6 +97,107 @@ TEST(RepeatedOffsetTest, IgnoresStackSlotsAndAddresses) {
   EXPECT_EQ(ReadOffset("rbp", {48, 48}), 0);
   EXPECT_EQ(ReadOffset("ebx", {48, 48}, true), 0);
   EXPECT_EQ(ReadOffset("ebx", {0x10030, 0x10030}), 0);
+}
+
+TEST(MatchedOperandTest, IndexedDisplacementAndRelocations) {
+  using Expr = BinExport2::Expression;
+  BinExport2 proto;
+  proto.add_mnemonic()->set_name("movups");
+  proto.mutable_call_graph()->add_vertex()->set_address(0x1000);
+  auto* graph = proto.add_flow_graph();
+  graph->set_entry_basic_block_index(0);
+  graph->add_basic_block_index(0);
+  auto* range = proto.add_basic_block()->add_instruction_index();
+  range->set_begin_index(0);
+  range->set_end_index(1);
+  auto* instruction = proto.add_instruction();
+  instruction->set_address(0x1000);
+  instruction->set_raw_bytes("x");
+  instruction->set_mnemonic_index(0);
+  instruction->add_operand_index(0);
+  auto* operand = proto.add_operand();
+  auto add = [&](Expr::Type type, const char* symbol, int parent) {
+    operand->add_expression_index(proto.expression_size());
+    auto* expr = proto.add_expression();
+    expr->set_type(type);
+    if (*symbol) expr->set_symbol(symbol);
+    if (parent >= 0) expr->set_parent_index(parent);
+    return expr;
+  };
+  add(Expr::DEREFERENCE, "", -1);
+  add(Expr::OPERATOR, "+", 0);
+  add(Expr::REGISTER, "r8", 1);
+  add(Expr::REGISTER, "rcx", 1);
+  auto* displacement = add(Expr::IMMEDIATE_INT, "", 1);
+  for (bool relocated : {false, true}) {
+    CallGraph left, right;
+    ASSERT_TRUE(left.Read(proto, "left.BinExport").ok());
+    ASSERT_TRUE(right.Read(proto, "right.BinExport").ok());
+    Instruction::Cache cache;
+    displacement->set_is_relocation(relocated);
+    displacement->set_immediate(-16);
+    auto a = FlowGraph::FromProto(proto, *graph, left, cache);
+    ASSERT_TRUE(a.ok());
+    displacement->set_immediate(0x18);
+    auto b = FlowGraph::FromProto(proto, *graph, right, cache);
+    ASSERT_TRUE(b.ok());
+    FixedPoint pair(a->get(), b->get(), "function: manual");
+    auto block = pair.Add(0, 0, "basic block: manual");
+    ASSERT_EQ(block->GetInstructionMatches().size(), 1);
+    ClassifyChanges(&pair);
+    EXPECT_EQ(pair.HasFlag(CHANGE_OPERANDS), !relocated);
+    EXPECT_FALSE(pair.HasFlag(CHANGE_INSTRUCTIONS));
+    Counts counts;
+    counts[Counts::kBasicBlockMatchesNonLibrary] =
+        counts[Counts::kBasicBlocksPrimaryNonLibrary] =
+            counts[Counts::kBasicBlocksSecondaryNonLibrary] = 1;
+    counts[Counts::kInstructionMatchesNonLibrary] =
+        counts[Counts::kInstructionsPrimaryNonLibrary] =
+            counts[Counts::kInstructionsSecondaryNonLibrary] = 1;
+    const Histogram histogram = {{"function: name hash matching", 1}};
+    EXPECT_EQ(GetSimilarityScore(**a, **b, histogram, counts) == 1.0, relocated);
+  }
+
+  // Same prefix tokens, but the 4 belongs to either the product or the sum.
+  proto.clear_expression();
+  operand->clear_expression_index();
+  add(Expr::DEREFERENCE, "", -1);
+  add(Expr::OPERATOR, "+", 0);
+  add(Expr::OPERATOR, "*", 1);
+  add(Expr::REGISTER, "r8", 2);
+  add(Expr::REGISTER, "rcx", 2);
+  auto* factor = add(Expr::IMMEDIATE_INT, "", 2);
+  factor->set_immediate(4);
+  add(Expr::REGISTER, "rbx", 1);
+  CallGraph primary;
+  ASSERT_TRUE(primary.Read(proto, "left.BinExport").ok());
+  Instruction::Cache cache;
+  auto baseline = FlowGraph::FromProto(proto, *graph, primary, cache);
+  ASSERT_TRUE(baseline.ok());
+  auto compare = [&](bool expected) {
+    CallGraph secondary;
+    ASSERT_TRUE(secondary.Read(proto, "right.BinExport").ok());
+    auto other = FlowGraph::FromProto(proto, *graph, secondary, cache);
+    ASSERT_TRUE(other.ok());
+    EXPECT_EQ((*baseline)->GetInstructions(0).first->OperandsDiffer(
+                  *(*other)->GetInstructions(0).first), expected);
+  };
+  factor->set_parent_index(1);
+  compare(true);
+  factor->clear_parent_index();
+  compare(false);
+  factor->set_parent_index(6);  // Forward reference.
+  compare(false);
+  factor->set_parent_index(2);
+  // Reindex the whole operand without changing its shape.
+  const int n = proto.expression_size();
+  for (int i = 0; i < n; ++i) {
+    auto* clone = proto.add_expression();
+    *clone = proto.expression(i);
+    if (i) clone->set_parent_index(clone->parent_index() + n);
+    operand->set_expression_index(i, i + n);
+  }
+  compare(false);
 }
 
 class FlowGraphLimitsTest : public ::testing::Test {

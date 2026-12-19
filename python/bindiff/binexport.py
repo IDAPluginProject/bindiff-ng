@@ -202,11 +202,11 @@ def find_binexports_for(database_path: str) -> tuple:
     try:
         connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
-            rows = connection.execute(
-                "select filename from file order by id").fetchall()
+            from bindiff.database import _ordered_file_rows
+            rows = _ordered_file_rows(connection, "id, filename")
         finally:
             connection.close()
-        for index, (name,) in enumerate(rows[:2]):
+        for index, (_, name) in enumerate(rows[:2]):
             if not name:
                 continue
             stem = Path(name).name

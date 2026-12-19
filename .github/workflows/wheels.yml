@@ -30,6 +30,7 @@ on:
         types: [synchronize, opened, reopened, ready_for_review]
         paths:
             - "python/**"
+            - "web/**"
             - "CMakeLists.txt"
             - ".github/workflows/wheels.yml"
 
@@ -454,3 +455,15 @@ jobs:
                   name: wheel-${{ matrix.name }}-py${{ matrix.python }}
                   path: wheelhouse/*.whl
                   if-no-files-found: error
+
+            # Test the delivered assets against the installed native engine.
+            # The Linux manylinux containers have no desktop browser.
+            - name: Exercise browser comparisons and persistent workspaces
+              if: steps.gate.outputs.run == 'yes' && matrix.name == 'macos-arm64'
+              shell: bash
+              run: |
+                  py=/tmp/verify/bin/python
+                  chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+                  "$py" -m pip install --only-binary=:all: playwright==1.66.1
+                  "$py" web/smoke.py --executable "$chrome"
+                  "$py" web/workspaces_smoke.py --executable "$chrome"

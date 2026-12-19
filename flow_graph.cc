@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "third_party/absl/container/flat_hash_map.h"
+#include "third_party/absl/container/inlined_vector.h"
 #include "third_party/absl/log/check.h"
 #include "third_party/absl/log/log.h"
 #include "third_party/absl/status/status.h"
@@ -69,6 +70,69 @@ enum {
   kMaxFunctionEdges = 5000,
   kMaxFunctionInstructions = 10000
 };
+
+// Compare expression contents, never export-local expression IDs. Keep this
+// separate from mnemonic primes so changed instructions remain aligned. Do
+// not treat a moved address, named constant or PC-relative target as a new
+// operand. Missing or malformed trees provide no evidence either way.
+uint32_t OperandFingerprint(const BinExport2& proto,
+                            const BinExport2::Instruction& instruction) {
+  using Expr = BinExport2::Expression;
+  if (instruction.operand_index().empty() || instruction.call_target_size()) {
+    return 0;
+  }
+  uint32_t hash = 2166136261u;
+  const auto mix = [&](uint32_t value) { hash = (hash ^ value) * 16777619u; };
+  for (int index : instruction.operand_index()) {
+    if (index < 0 || index >= proto.operand_size()) return 0;
+    const auto& ids = proto.operand(index).expression_index();
+    if (ids.empty()) return 0;
+    mix(ids.size());
+    bool memory = false;
+    bool has_register = false;
+    // Parent IDs are export-local. Hash their positions in this prefix
+    // tree, rejecting missing roots, extra roots and non-ancestor parents.
+    absl::InlinedVector<int, 8> ancestors;
+    for (int pos = 0; pos < ids.size(); ++pos) {
+      const int id = ids[pos];
+      if (id < 0 || id >= proto.expression_size()) return 0;
+      const auto& expr = proto.expression(id);
+      if (expr.is_relocation() || expr.has_parent_index() != (pos != 0)) {
+        return 0;
+      }
+      if (pos) {
+        while (!ancestors.empty() &&
+               ids[ancestors.back()] != expr.parent_index()) {
+          ancestors.pop_back();
+        }
+        if (ancestors.empty()) return 0;
+        mix(ancestors.back());
+      }
+      ancestors.push_back(pos);
+      memory |= expr.type() == Expr::DEREFERENCE;
+      if (expr.type() == Expr::REGISTER) {
+        has_register = true;
+        if (absl::EqualsIgnoreCase(expr.symbol(), "rip") ||
+            absl::EqualsIgnoreCase(expr.symbol(), "eip") ||
+            absl::EqualsIgnoreCase(expr.symbol(), "pc")) return 0;
+      }
+      mix(expr.type());
+      if (expr.type() == Expr::IMMEDIATE_INT) {
+        if (!expr.symbol().empty()) return 0;
+        mix(static_cast<uint32_t>(expr.immediate()));
+        mix(static_cast<uint32_t>(expr.immediate() >> 32));
+      } else {
+        for (unsigned char c : expr.symbol()) mix(c);
+      }
+    }
+    // Absolute memory references and direct branch destinations are often
+    // unmarked relocations. Treat bare literals conservatively as well.
+    if (!has_register && (memory || instruction.operand_index_size() == 1)) {
+      return 0;
+    }
+  }
+  return hash;
+}
 
 // Keep only simple [register + constant] operands. A stack slot, relocated
 // address or compound index is poor evidence of a shared object layout.
@@ -991,6 +1055,8 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
         flow_graph->instructions_.emplace_back(&instruction_cache,
                                                instruction_address, compared_as,
                                                instruction_prime);
+        flow_graph->instructions_.back().SetOperandFingerprint(
+            OperandFingerprint(proto, proto_instruction));
         if (!ambiguous_offset) {
           for (int operand : proto_instruction.operand_index()) {
             const uint16_t offset = MemoryOffset(proto, operand);

@@ -35,9 +35,17 @@ class Instruction {
   std::string GetMnemonic(const Cache* cache) const;
   Address GetAddress() const;
 
+  // Only used after mnemonic alignment. Zero means no comparable evidence.
+  void SetOperandFingerprint(uint32_t value) { operand_fingerprint_ = value; }
+  bool OperandsDiffer(const Instruction& other) const {
+    return operand_fingerprint_ && other.operand_fingerprint_ &&
+           operand_fingerprint_ != other.operand_fingerprint_;
+  }
+
  private:
   Address address_;
   uint32_t prime_;
+  uint32_t operand_fingerprint_ = 0;
 };
 
 using Instructions = std::vector<Instruction>;

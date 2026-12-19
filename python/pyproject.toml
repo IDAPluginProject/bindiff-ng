@@ -54,6 +54,9 @@ classifiers = [
 # the compiled extension needs nothing.
 dependencies = ["protobuf>=7.35.1"]
 
+[project.scripts]
+bindiff-ng = "bindiff.server:cli"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
@@ -87,7 +90,7 @@ packages = ["bindiff", "bindiff._pb", "ida_plugin"]
 
 [tool.setuptools.package-data]
 ida_plugin = ["bindiff.png"]
-bindiff = ["*.pxd", "*.pyx"]
+bindiff = ["*.pxd", "*.pyx", "web/index.html", "web/assets/*"]
 "bindiff._pb" = ["*.py", "*.pyi"]
 
 [tool.black]

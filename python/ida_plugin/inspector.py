@@ -252,7 +252,8 @@ if IDA_AVAILABLE:
             port.setToolTip("Writes this pair, whatever the threshold says.")
             port.clicked.connect(
                 lambda _c=False: self._handlers["port"](0.0, [match_id],
-                                                        ignore_floors=True))
+                                                        ignore_floors=True,
+                                                        names_only=view.names_only))
             row.addWidget(port)
 
             for label, action, key in (

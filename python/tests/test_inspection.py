@@ -88,3 +88,10 @@ def test_below_threshold_is_stated_not_hidden():
 def test_no_meta_still_builds():
     view = build_inspection(row(), None, threshold=0.5)
     assert view.subtitle == "1800220C → 13001F80"
+
+
+def test_inspector_name_button_does_not_request_auxiliary_writes():
+    view = build_inspection(row(comments_available=0), META, threshold=0.5)
+    assert view.port_label == "Port name only"
+    assert view.names_only
+    assert not build_inspection(row(), META, threshold=0.5).names_only

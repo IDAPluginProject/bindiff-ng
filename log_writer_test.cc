@@ -74,6 +74,12 @@ TEST_F(LogWriterTest, Empty) {
               IsOk());
 
   ASSERT_THAT(FileExists(log), IsTrue());
+  const auto contents = GetTestFileContents(log);
+  EXPECT_THAT(contents, ::testing::HasSubstr(
+      "primary address, secondary address, similarity, confidence, "
+      "primary MD index, secondary MD index, primary library flag, "
+      "secondary library flag, algorithm, primary name, secondary name"));
+  EXPECT_LT(contents.find("primary address,"), contents.find("--------- matched"));
 #ifdef GTEST_USES_POSIX_RE
   const std::string log_output =
       absl::AsciiStrToLower(GetTestFileContents(log));

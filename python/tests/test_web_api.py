@@ -1,0 +1,158 @@
+"""Browser contract using real HTTP and the two shipped insider exports."""
+import json
+import threading
+from http.client import HTTPConnection
+from pathlib import Path
+from urllib.parse import urlencode
+
+import pytest
+
+from bindiff.server import BinDiffService, make_server
+
+
+@pytest.fixture
+def request_web(tmp_path):
+    server = make_server(BinDiffService(tmp_path), workbench=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.05,))
+    thread.start()
+
+    def send(path, body=None, **headers):
+        conn = HTTPConnection(*server.server_address, timeout=10)
+        try:
+            if isinstance(body, dict):
+                body = json.dumps(body)
+                headers["Content-Type"] = "application/json"
+            conn.request("GET" if body is None else "POST", path, body, headers)
+            response = conn.getresponse()
+            payload = response.read()
+            if response.getheader("Content-Type").startswith("application/json"):
+                payload = json.loads(payload)
+            return response.status, payload
+        finally:
+            conn.close()
+
+    try:
+        yield send
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_origin_and_paths(request_web):
+    assert request_web("/upload", b"x", Origin="https://example.org")[0] == 403
+    assert request_web("/health", Host="example.org")[0] == 403
+    assert request_web("/assets/../server.py")[0] == 404
+    assert request_web("/upload", b"bad")[0] == 400
+    assert request_web("/api/compare", {"primary": "../p", "secondary": "s"})[0] == 400
+    assert request_web("/functions/../../x")[0] == 400
+
+
+def test_only_local(tmp_path):
+    with pytest.raises(ValueError):
+        make_server(BinDiffService(tmp_path), host="0.0.0.0", workbench=True)
+
+
+@pytest.mark.requires_extension
+def test_compare_and_graph(request_web, monkeypatch):
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "insider"
+    pair = {}
+    for side, compiler in (("primary", "gcc"), ("secondary", "lcc")):
+        data = (fixture / f"insider_{compiler}.BinExport").read_bytes()
+        status, response = request_web("/upload", data)
+        assert status == 200, response
+        pair[side] = response["id"]
+    status, result = request_web("/api/compare", pair)
+    assert status == 200, result
+    assert len(result["matches"]) == 105
+    assert request_web("/api/compare", pair)[1]["cached"]
+    row = next(m for m in result["matches"] if m["name_secondary"] == "_xor")
+    assert row["address_primary"].startswith("0x")
+    path = "/api/graph?" + urlencode(pair)
+    from bindiff.database import BinDiffDatabase
+    monkeypatch.setattr(BinDiffDatabase, "matches", lambda *_: pytest.fail("Full table scan"))
+    status, graph = request_web(path + "&match=" + str(row["id"]))
+    assert status == 200, graph
+    assert graph["pairs"]
+    assert graph["primary"]["blocks"][0]["lines"][0]["address"].startswith("0x")
+    assert request_web(path + "&match=987654")[0] == 404
+
+
+def test_static_assets(request_web, monkeypatch, tmp_path):
+    from bindiff import web_api
+
+    monkeypatch.setattr(web_api, "__file__", str(tmp_path / "web_api.py"))
+    assets = tmp_path / "web" / "assets"
+    assets.mkdir(parents=True)
+    (assets.parent / "index.html").write_bytes(b"workbench")
+    (assets / "index-H12_a.js").write_bytes(b"app")
+    assert request_web("/")[1] == b"workbench"
+    assert request_web("/assets/index-H12_a.js?v=1")[1] == b"app"
+    assert request_web("/assets/missing.js")[0] == 404
+
+
+@pytest.mark.parametrize("length", ["-1", "invalid", str(2**31)])
+def test_bad_lengths(request_web, length):
+    status, error = request_web("/upload", b"", **{"Content-Length": length})
+    assert status in (400, 413)
+    assert "length" in error["error"].lower()
+
+
+@pytest.mark.requires_extension
+def test_settings_cache_and_graph(request_web):
+    status, settings = request_web("/api/settings")
+    assert status == 200
+    assert set(settings["presets"]) == {"Default", "Experimental"}
+    pair = {}
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "insider"
+    for side, compiler in (("primary", "gcc"), ("secondary", "lcc")):
+        data = (fixture / f"insider_{compiler}.BinExport").read_bytes()
+        pair[side] = request_web("/upload", data)[1]["id"]
+    options = settings["presets"]["Experimental"]
+    steps = options["function_matching"]
+    similarity = next(s for s in steps if s["name"] == "function: code similarity")
+    similarity["forward_subgroups"] = False
+    for invalid in ([], steps * 2, [dict(similarity, confidence=2)],
+                    [dict(similarity, forward_subgroups=1)],
+                    [dict(similarity, name="function: feature unknown/v1")]):
+        body = dict(pair, options=dict(options, function_matching=invalid))
+        assert request_web("/api/compare", body)[0] == 400
+
+    def compare():
+        status, result = request_web("/api/compare", dict(pair, options=options))
+        assert status == 200, result
+        return result
+
+    result = compare()
+    assert not result["cached"] and compare()["cached"]
+    row = next(m for m in result["matches"] if m["name_secondary"] == "_xor")
+    path = "/api/graph?" + urlencode(dict(pair, match=row["id"]))
+    assert request_web(path)[0] == 404
+    assert request_web(path + "&config_id=../")[0] == 400
+    assert request_web(path + "&config_id=" + result["config_id"])[0] == 200
+    steps.reverse()
+    reordered = compare()
+    assert not reordered["cached"] and reordered["config_id"] != result["config_id"]
+    similarity["forward_subgroups"] = True
+    assert not compare()["cached"]
+    options["function_matching"] = [next(s for s in steps if s["name"] == "function: name hash matching")]
+    assert len(compare()["matches"]) == 66
+    default = request_web("/api/compare", pair)[1]
+    assert not default["cached"] and len(default["matches"]) == 105
+    assert request_web("/api/compare", dict(pair, options=None))[1]["cached"]
+
+
+@pytest.mark.parametrize("disconnect", [BrokenPipeError, ConnectionResetError])
+def test_cancelled_graph_response(disconnect):
+    from bindiff.web_api import WorkbenchRoutes
+
+    class Disconnected:
+        def _send_json(self, payload, status):
+            raise disconnect()
+
+    class Handler(WorkbenchRoutes, Disconnected):
+        pass
+
+    handler = Handler()
+    handler._send_json({"pairs": []})
+    assert handler.close_connection

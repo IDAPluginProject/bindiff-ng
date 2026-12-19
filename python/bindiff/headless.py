@@ -362,7 +362,17 @@ def export(input_path: str, output_path: str,
                            message=f"could not open {input_path}")
     types_written = 0
     try:
-        exporter(str(output_path))
+        # An old file at the requested path must not count as a fresh
+        # export. Stage beside the destination so replace is atomic.
+        target = Path(output_path)
+        with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+            staged = Path(folder) / target.name
+            exporter(str(staged))
+            if not staged.is_file() or not staged.stat().st_size:
+                raise RuntimeError(
+                    "BinExport produced no data. Try exporting directly in "
+                    "IDA and check that BinExport is installed and enabled.")
+            staged.replace(target)
         # Written here because the database is already open. Reading types
         # costs an idalib open, and that open has just been paid for -- doing
         # it later, on demand, pays it a second time for nothing. A
@@ -370,7 +380,8 @@ def export(input_path: str, output_path: str,
         # free.
         types_written = _write_types_beside(output_path)
     except Exception as exc:
-        return StageResult(ok=False, stage="export", message=str(exc))
+        return StageResult(ok=False, stage="export",
+                           message=f"Could not export {input_path} to {output_path}: {exc}")
     finally:
         # Never save: exporting must not modify the database it read.
         idapro.close_database(False)
@@ -1171,6 +1182,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                 config[key] = snapshot[key]
             bindiff.set_config(config)
             rest = rest[:-2]
+        if command == "pipeline" and len(rest) == 5 and rest[3] == "--primary-sha256":
+            # Parse large snapshots in the worker, never on the IDA UI thread.
+            from bindiff.binexport import read_metadata
+
+            if Path(rest[0]).suffix.lower() != ".binexport":
+                raise ValueError("Expected a primary .BinExport snapshot.")
+            expected = rest[4].lower()
+            recorded = read_metadata(rest[0])["executable_id"].lower()
+            if (len(expected) != 64 or not all(c in "0123456789abcdef" for c in expected)
+                    or not any(bytes.fromhex(expected)) or recorded != expected):
+                raise ValueError("Cannot verify the saved primary export against the "
+                                 "current IDB SHA-256. Use a fresh comparison.")
+            rest = rest[:3]
         if command == "export" and len(rest) == 2:
             result = export(rest[0], rest[1])
         elif command == "diff" and len(rest) == 3:

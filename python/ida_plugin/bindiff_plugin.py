@@ -76,8 +76,10 @@ PLUGIN_HELP = "Load a .BinDiff result file and browse the matches"
 
 # Names kept identical to the C++ plugin's where the action is the same, so
 # muscle memory, saved layouts and any existing scripting keep working.
+ACTION_BROWSER_SYNC = "bindiff:browser_sync"
 ACTION_MAIN = "bindiff:main"
 ACTION_DIFF_DATABASE = "bindiff:diff_database"
+ACTION_COMPARE_SNAPSHOT = "bindiff:compare_snapshot"
 ACTION_COMPARE_AGAIN = "bindiff:compare_again"
 ACTION_LOAD = "bindiff:load_results"
 ACTION_SAVE = "bindiff:save_results"
@@ -96,6 +98,8 @@ ACTION_UNMATCHED_ADD_MATCH_PRIMARY = "bindiff:primary_unmatched_add_match"
 ACTION_UNMATCHED_ADD_MATCH_SECONDARY = "bindiff:secondary_unmatched_add_match"
 ACTION_UNMATCHED_COPY_PRIMARY = "bindiff:primary_unmatched_copy_address"
 ACTION_UNMATCHED_COPY_SECONDARY = "bindiff:secondary_unmatched_copy_address"
+ACTION_PORT_GLOBALS = "bindiff:port_globals"
+ACTION_PORT_NAMES = "bindiff:port_names"
 ACTION_PORT_COMMENTS = "bindiff:port_comments"
 ACTION_COPY_PRIMARY_ADDRESS = "bindiff:copy_primary_address"
 ACTION_COPY_SECONDARY_ADDRESS = "bindiff:copy_secondary_address"
@@ -165,6 +169,7 @@ if IDA_AVAILABLE:
             # every handler writes through it; nothing here keeps a second
             # copy of what is open.
             self.session = DiffSession(self.controller)
+            self.browser_sync = None
             self.workbench = None
             self.inspector = None
             self._registered: list = []
@@ -191,6 +196,9 @@ if IDA_AVAILABLE:
             return ida_idaapi.PLUGIN_KEEP
 
         def term(self) -> None:
+            if self.browser_sync:
+                self.browser_sync.stop()
+                self.browser_sync = None
             for name in self._registered:
                 ida_kernwin.unregister_action(name)
             self._registered.clear()
@@ -223,6 +231,7 @@ if IDA_AVAILABLE:
                 "save": self._save,
                 "close": self._close,
                 "unmatch": self._unmatch,
+                "port_globals": self._port_globals,
                 "verify": self._verify,
                 "port": self._port,
                 "restore_name": self._restore_name,
@@ -267,10 +276,29 @@ if IDA_AVAILABLE:
 
         # -- actions --------------------------------------------------------
 
+        def _toggle_browser_sync(self):
+            from ida_plugin.browser_sync import BrowserSync
+
+            if self.browser_sync:
+                self.browser_sync.stop()
+                self.browser_sync = None
+                self._report("Browser sync stopped.")
+                return
+            port = ida_kernwin.ask_long(8710, "BinDiff browser sync port on 127.0.0.1")
+            if port is None:
+                return
+            try:
+                self.browser_sync = BrowserSync(port)
+                self._report(f"Browser sync enabled on port {port}. Run this action again to stop.")
+            except ValueError as exc:
+                ida_kernwin.warning(str(exc))
+
         def _register_actions(self) -> None:
             specs = (
                 (ACTION_MAIN, PLUGIN_NAME, self._open_workbench),
                 (ACTION_DIFF_DATABASE, "Compare with…", self._compare_from_menu),
+                (ACTION_COMPARE_SNAPSHOT, "Compare with saved primary export…",
+                 self._compare_snapshot),
                 (ACTION_COMPARE_AGAIN, "Compare again, keeping confirmed matches…",
                  self._compare_again),
                 (ACTION_LOAD, "Open result…", self._load_results),
@@ -301,12 +329,15 @@ if IDA_AVAILABLE:
                  lambda: self._copy_unmatched(0)),
                 (ACTION_UNMATCHED_COPY_SECONDARY, "Copy address",
                  lambda: self._copy_unmatched(1)),
+                (ACTION_PORT_GLOBALS, "Review global names…", self._port_globals),
+                (ACTION_PORT_NAMES, "Port function names only", self._port_names_only),
                 (ACTION_PORT_COMMENTS, "Port comments only", self._port_comments),
                 (ACTION_COPY_PRIMARY_ADDRESS, "Copy address here",
                  lambda: self._copy(0)),
                 (ACTION_COPY_SECONDARY_ADDRESS, "Copy address there",
                  lambda: self._copy(1)),
                 (ACTION_VIEW_FLOW_GRAPHS, "Flow graphs", self._graphs),
+                (ACTION_BROWSER_SYNC, "Toggle browser sync…", self._toggle_browser_sync),
                 (ACTION_CONFIGURE, "Matching algorithms…", self._configure),
             )
             # Shift-D is the C++ plugin's, for the same action. Someone
@@ -566,7 +597,8 @@ if IDA_AVAILABLE:
         # -- porting --------------------------------------------------------
 
         def _port(self, threshold: float, ids, *,
-                  ignore_floors: bool = False) -> Optional[PortLedger]:
+                  ignore_floors: bool = False,
+                  names_only: bool = False) -> Optional[PortLedger]:
             """Names and comments for these matches, at this threshold.
 
             The preview decides; the ledger records; the session tells the
@@ -604,10 +636,11 @@ if IDA_AVAILABLE:
             preview = preview_symbol_ports(matches, min_similarity=threshold,
                                            min_confidence=confidence)
             symbols = apply_symbol_ports(preview.ports)
-            controller.record_ported_names(preview.ports)
+            controller.record_ported_names(
+                [p for p in preview.ports if p.match_id in symbols.applied_matches])
             comments = None
             planned = ()
-            if self._ensure_export_file(1):
+            if not names_only and self._ensure_export_file(1):
                 try:
                     planned = controller.plan_comment_ports(
                         ids, min_similarity=threshold,
@@ -635,6 +668,8 @@ if IDA_AVAILABLE:
                 self._report("comments: "
                              + _describe_comments(planned, comments)
                              + "; not yet saved")
+            if names_only:
+                return ledger
             # Both write into IDA rather than into the .BinDiff, so they are
             # outside the ledger: there is no port outcome to record and
             # nothing for the table to show. Each reports its own line and
@@ -642,6 +677,25 @@ if IDA_AVAILABLE:
             self._apply_pseudocode_comments(ids)
             self._apply_stack_names(ids)
             return ledger
+
+        def _port_globals(self) -> None:
+            if not self._allowed(actions.PORT) or not self._ensure_export_file(1):
+                return
+            from ida_plugin.global_ports import review_globals
+
+            try:
+                count = review_globals(self.controller.database,
+                                       self.controller.resolve_binexports()[1],
+                                       self.session.selected_ids)
+            except Exception as exc:
+                ida_kernwin.warning(f"Global name review stopped: {exc}")
+                return
+            self._report(f"Applied {count} global name(s) to the IDB")
+
+        def _port_names_only(self) -> None:
+            if self._allowed(actions.PORT):
+                self._port(DEFAULT_PORT_MIN_SIMILARITY, self.session.selected_ids,
+                           names_only=True)
 
         def _port_selected(self) -> None:
             if not self._allowed(actions.PORT):
@@ -1021,11 +1075,7 @@ if IDA_AVAILABLE:
         # -- graphs ---------------------------------------------------------
 
         def _graphs(self) -> None:
-            """Shows the primary function's CFG, coloured by match state.
-
-            Drawn with IDA's own graph widget rather than the Java UI: it docks
-            like any other view and needs no second process.
-            """
+            """Compare both exports when available, otherwise use the live CFG."""
             from ida_plugin import panels
 
             if not self._allowed(actions.GRAPHS):
@@ -1034,6 +1084,21 @@ if IDA_AVAILABLE:
             if row is None:
                 self._report("that match is no longer in the result")
                 return
+            try:
+                from bindiff import qt_shim
+                from ida_plugin.paired_graph import show_pair
+
+                paths = self.controller.resolve_binexports()
+                if all(paths) and qt_shim.QT_GRAPHICS_AVAILABLE:
+                    dialog = show_pair(row, self.controller.database, paths,
+                                       qt_shim, ida_kernwin.jumpto)
+                    self._graph_viewers.append(dialog)
+                    dialog.finished.connect(
+                        lambda *_: self._graph_viewers.remove(dialog)
+                        if dialog in self._graph_viewers else None)
+                    return
+            except Exception as exc:
+                self._report(f"Using the live primary graph: {exc}")
             if not getattr(panels, "GRAPH_AVAILABLE", False):
                 ida_kernwin.warning(
                     "IDA's graph API is not available in this environment.")
@@ -1158,7 +1223,32 @@ if IDA_AVAILABLE:
             """
             return None
 
-        def _compare_from_menu(self) -> None:
+        def _compare_snapshot(self) -> None:
+            """Reuse only an explicitly selected snapshot of this binary."""
+            if not self._allowed(actions.COMPARE):
+                return
+            getter = getattr(ida_nalt, "retrieve_input_file_sha256", None)
+            digest = getter() if getter else None
+            if not digest or len(digest) != 32 or not any(digest):
+                ida_kernwin.warning("No input SHA-256 available. Use Compare with… instead.")
+                return
+            path = ida_kernwin.ask_file(False, "*.BinExport", "Primary snapshot for this IDB")
+            if not path:
+                return
+            if Path(path).suffix.lower() != ".binexport" or not Path(path).is_file():
+                ida_kernwin.warning("Select an existing primary .BinExport file.")
+                return
+            if ida_kernwin.ask_yn(
+                    ida_kernwin.ASKBTN_NO,
+                    f"Use {path} instead of exporting this IDB?\n\n"
+                    "The worker will check the input SHA-256. Changes to names, "
+                    "comments, analysis or image base since export will be missing. "
+                    "Use a fresh comparison if you have rebased this database."
+            ) != ida_kernwin.ASKBTN_YES:
+                return
+            self._compare_from_menu(snapshot=(path, digest.hex()))
+
+        def _compare_from_menu(self, *, snapshot=None) -> None:
             """The menu's way in, which is the strip's way in with a prompt.
 
             The field is asked first: someone who typed a path into the strip
@@ -1179,9 +1269,9 @@ if IDA_AVAILABLE:
                     "Select the binary, database or export to compare with")
             if not path:
                 return
-            self._compare(path)
+            self._compare(path, snapshot=snapshot)
 
-        def _compare(self, secondary: str) -> None:
+        def _compare(self, secondary: str, *, snapshot=None) -> None:
             """Compares this database with another binary, out of process.
 
             The export is what makes this slow, and it is why the C++ plugin
@@ -1196,7 +1286,8 @@ if IDA_AVAILABLE:
             # Checked before anything is asked for: finding out that the
             # exporter is missing after picking a file and a destination
             # wastes the answers.
-            if not self._ensure_binexport_plugin():
+            needs_export = snapshot is None or Path(secondary).suffix.lower() != ".binexport"
+            if needs_export and not self._ensure_binexport_plugin():
                 return
 
             refusal = reject_reason(secondary)
@@ -1205,15 +1296,14 @@ if IDA_AVAILABLE:
                     f"{refusal}\n\n"
                     "Compare against the other side: its binary, its .i64 "
                     "database, or its .BinExport.\n\n"
-                    "Your open database is always this side and is exported "
-                    "again for every comparison, so names, comments and types "
+                    "A fresh comparison exports your open database, so names, comments and types "
                     "you have ported since the last one are already included. "
                     "To compare again after porting, pick the same other side "
                     "as before -- its .BinExport is quickest, since it needs "
                     "no export at all.")
                 return
 
-            primary = self._primary_to_export()
+            primary = snapshot[0] if snapshot else self._primary_to_export()
             if not primary:
                 ida_kernwin.warning(
                     "This database has never been saved and there is no input "
@@ -1226,6 +1316,11 @@ if IDA_AVAILABLE:
             if not output:
                 return
 
+            if snapshot and Path(output).resolve() in (Path(primary).resolve(),
+                                                        Path(secondary).resolve()):
+                ida_kernwin.warning("Save the result separately from the input files.")
+                return
+
             # Asked here, before the export begins, and not again when the
             # diff finishes: a question that arrives minutes later, over a
             # result the reader has stopped thinking about, is not a
@@ -1235,10 +1330,11 @@ if IDA_AVAILABLE:
                 return
 
             self._start_compare(panel_title(primary), primary, secondary,
-                                output)
+                                output, primary_sha256=snapshot[1] if snapshot else None)
 
         def _start_compare(self, title: str, primary: str, secondary: str,
-                           output: str, seed: Optional[str] = None) -> None:
+                           output: str, seed: Optional[str] = None, *,
+                           primary_sha256: Optional[str] = None) -> None:
             try:
                 from ida_plugin import matching_settings
                 from ida_plugin.diff_runner import worker_arguments
@@ -1246,6 +1342,9 @@ if IDA_AVAILABLE:
                 selection = matching_settings.load(ida_kernwin.warning)
                 arguments = worker_arguments(primary, secondary, output, seed,
                                              matching_config=selection.config)
+                if primary_sha256:
+                    # The launcher expects the matching configuration last.
+                    arguments[4:4] = ["--primary-sha256", primary_sha256]
             except Exception as exc:
                 if seed is not None:
                     import shutil
@@ -1570,6 +1669,23 @@ if IDA_AVAILABLE:
         def _load_results(self) -> None:
             path = _ask_for_database()
             if path is None:
+                return
+            from ida_plugin.controller import primary_warning
+
+            try:
+                hashes = {}
+                for size, algorithm in ((16, "md5"), (32, "sha256")):
+                    read = getattr(ida_nalt, "retrieve_input_file_" + algorithm, None)
+                    if read is not None:
+                        hashes[size] = read()
+                warning = primary_warning(path, hashes)
+            except Exception as exc:
+                ida_kernwin.warning(f"Could not check {path}:\n{exc}")
+                return
+            if warning and ida_kernwin.ask_yn(
+                    ida_kernwin.ASKBTN_NO, warning + "\n\n"
+                    "Porting could change unrelated functions. Open anyway?"
+            ) != ida_kernwin.ASKBTN_YES:
                 return
             # After the file is picked, not before: a question about losing
             # edits is worth asking only once there is really another result

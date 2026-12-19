@@ -24,6 +24,27 @@ that found it, what the change flags mean, and the buttons for the actions
 that apply to a single match. It is a second dock, so it can sit beside the
 table or be closed.
 
+## Reusing an export and reopening results
+
+**Compare with…** exports the current side afresh. To reuse a snapshot,
+choose **Edit → Plugins → BinDiff → Compare with saved primary export…**
+and select a .BinExport. Confirm that it still represents your IDB, then
+choose the other input and destination. The worker checks the snapshot's
+embedded executable SHA-256 against the current IDB. Missing, older MD5-only
+or mismatched IDs require a fresh comparison. A matching hash identifies the
+input binary only. Re-export after rebasing or changing analysis, names,
+comments or types. Passing a .BinExport on both sides skips both exports.
+
+The headless worker stages exports before replacing existing files. If
+BinExport returns without writing a nonempty file, check the input and
+output paths in the error and try BinExport directly from IDA.
+
+**Open result…** checks the recorded primary hash before asking to replace
+the active result. A mismatch or unverifiable hash defaults to **No**.
+Open the original primary IDB if you selected the secondary. Older results
+without stored function names show blank names. To remove several matches,
+select the rows, choose **Unmatch**, then **Save** to keep the changes.
+
 ## About BinDiff-NG
 
 Click **?** next to the gear for project links and credits. **Copy versions**
@@ -155,6 +176,24 @@ a port would do before it does it: a similarity floor (0.50 by default, where
 the measured precision was 93.8%), how many names would be written, and
 separately how many would replace a name already here -- Review selects those
 rows.
+
+Check **Function names only** in the **Ready to port** footer to rename
+selected functions, or the visible rows if nothing is selected. The same
+thresholds and name undo history apply. This skips comments, pseudocode,
+stack variables and types, even if the other export is available. For a
+single selection, the table context menu and IDA action list also offer
+**Port function names only**. The footer checkbox applies to its own button.
+The inspector's **Port name only** button also skips those extra writes,
+but, like other inspector ports, bypasses the bulk thresholds.
+
+**Review global names…** is a separate, opt-in context action for selected
+verified pairs with instruction matches. It requires a matching IDB input
+hash and secondary export identity. A name must agree with a writable data
+reference and the source operand, and two distinct matched instructions must
+reference the same destination with no competing mapping in the selection.
+Each rename requires confirmation. Existing user names are left alone.
+Cancel stops the remaining prompts. These edits go directly into IDA and
+are outside the function-name undo ledger.
 
 What a port did is kept per row in a session-only ledger: the State column
 says ported, replaced, skipped or refused for that match, and a ported or

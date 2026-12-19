@@ -39,6 +39,12 @@ class BasicBlockFixedPoint {
   void SetMatchingStep(const std::string& matching_step);
   const InstructionMatches& GetInstructionMatches() const;
   InstructionMatches& GetInstructionMatches();
+  bool HasOperandChanges() const {
+    for (const auto& [left, right] : instruction_matches_) {
+      if (left->OperandsDiffer(*right)) return true;
+    }
+    return false;
+  }
 
  private:
   const std::string* matching_step_;

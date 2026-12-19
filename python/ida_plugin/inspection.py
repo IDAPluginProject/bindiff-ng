@@ -42,6 +42,7 @@ class Inspection:
     would_port: Tuple[str, ...]
     port_label: str
     engine_algorithm: str
+    names_only: bool = False
 
 
 def _counted(matched: int, here: int, there: int) -> str:
@@ -98,7 +99,7 @@ def build_inspection(row: MatchRow, meta: Optional["ResultMeta"], *,
     if name_to_write and comments:
         port_label = f"Port name + {comments} comment{'s' if comments != 1 else ''}"
     elif name_to_write:
-        port_label = "Port name"
+        port_label = "Port name only"
     elif comments:
         port_label = f"Port {comments} comment{'s' if comments != 1 else ''}"
     else:
@@ -111,4 +112,5 @@ def build_inspection(row: MatchRow, meta: Optional["ResultMeta"], *,
         measures=measures, coverage_caveat=BLOCK_COVERAGE_CAVEAT,
         changed=tuple(change_expansions(row.change_flags)),
         would_port=tuple(lines), port_label=port_label,
+        names_only=name_to_write and not comments,
         engine_algorithm=row.algorithm)

@@ -25,3 +25,5 @@ java/ui/build/
 *.nam
 *.til
 *.upgrade.log
+
+.superlite/

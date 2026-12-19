@@ -1,0 +1,43 @@
+name: Browser workbench
+on:
+  push:
+    branches: [bindiff, main, fork-next]
+    paths: ['web/**', 'python/bindiff/web/**', '.github/workflows/web.yml']
+  pull_request:
+    paths: ['web/**', 'python/bindiff/web/**', '.github/workflows/web.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Verify locked dependencies before building
+        working-directory: web
+        run: |
+          node check-lock.mjs
+          npm ci --ignore-scripts --no-fund
+          npm audit signatures
+          npm audit --audit-level=high
+          npm test
+          npm run build
+      - name: Check that the wheel assets match the build
+        run: |
+          git status --porcelain --untracked-files=all -- python/bindiff/web
+          test -z "$(git status --porcelain --untracked-files=all -- python/bindiff/web)"
+      - name: Exercise the UI in Chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          source "$RUNNER_TEMP/browser/bin/activate"
+          python -m pip install --only-binary=:all: playwright==1.66.1
+          python web/ui_test.py --executable "$(command -v google-chrome)"

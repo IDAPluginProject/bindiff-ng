@@ -1,0 +1,2 @@
+.ida-sync { font:inherit; padding:4px 8px; white-space:nowrap; max-width:220px; overflow:hidden }
+.ida-sync[aria-pressed=true] { color:var(--cyan); border-color:var(--cyan) }

@@ -807,7 +807,17 @@ double GetSimilarityScore(const FlowGraph& flow_graph1,
              basic_block_matches == basic_blocks_secondary &&
              instruction_matches == instructions_primary &&
              instruction_matches == instructions_secondary) {
-    return 1.0;
+    // Scoring runs before classification. A full mnemonic alignment alone
+    // does not prove that both functions use the same operands.
+    bool changed = false;
+    for (FlowGraph::Vertex v = 0; v < flow_graph1.GetBasicBlockCount(); ++v) {
+      const auto* block = flow_graph1.GetFixedPoint(v);
+      if (block && block->HasOperandChanges()) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return 1.0;
   }
 
   double similarity = 0;

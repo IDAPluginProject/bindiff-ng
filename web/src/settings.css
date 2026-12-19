@@ -1,0 +1,20 @@
+.matching-settings {
+  width:min(680px,95vw); max-height:90dvh; padding:20px; border:1px solid var(--edge);
+  color:#e6edf6; background:var(--surface); border-radius:12px; box-shadow:0 15px 70px #0009;
+}
+.matching-settings[open] { display:flex; flex-direction:column; gap:14px }
+.matching-settings::backdrop { background:#050910b8 }
+.matching-settings :is(.step-bar,.step-tabs,.step-head) { display:flex; align-items:center; gap:8px }
+.matching-settings :is(h2,small) { margin-right:auto }
+.matching-settings h2 { font-size:18px }
+.matching-settings :is([aria-pressed=true],.step-bar button:last-child) { color:var(--cyan); border-color:var(--cyan) }
+.matching-settings .step-head { color:var(--muted); font-size:12px; padding-right:105px; justify-content:space-between }
+.matching-settings :is(select,input[type=number]) { min-width:0; background:#101620; padding:5px; border:1px solid var(--edge); border-radius:5px }
+.matching-settings ol { overflow:auto; margin:0; padding:0; counter-reset:step; font:13px/1.4 var(--mono) }
+.matching-settings li { display:flex; align-items:center; gap:5px; border-top:1px solid var(--edge); padding:6px 0 }
+.matching-settings li::before { counter-increment:step; content:counter(step,decimal-leading-zero); color:var(--muted); margin-right:4px }
+.matching-settings li span { flex:1; overflow-wrap:anywhere }
+.matching-settings li input[type=number] { width:70px }
+.matching-settings input:invalid { outline:1px solid salmon }
+.matching-settings li button { padding:5px; margin:0 }
+.matching-settings label { display:block; color:var(--cyan); cursor:pointer; font-size:12px }

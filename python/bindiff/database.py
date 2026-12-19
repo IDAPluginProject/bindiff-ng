@@ -108,6 +108,21 @@ class DiffMetadata:
     confidence: float
 
 
+def _ordered_file_rows(connection, columns):
+    """Use the recorded side IDs, including when the secondary sorts first."""
+    rows = connection.execute(f"SELECT {columns} FROM file ORDER BY id").fetchall()
+    fields = {r[1] for r in connection.execute("PRAGMA table_info(metadata)")}
+    if not {"file1", "file2"} <= fields:
+        return rows
+    sides = connection.execute("SELECT file1, file2 FROM metadata LIMIT 1").fetchone()
+    if sides is None:
+        return rows
+    by_id = {row[0]: row for row in rows}
+    if sides[0] == sides[1] or any(i not in by_id for i in sides):
+        raise ValueError("Invalid primary or secondary file in comparison metadata")
+    return [by_id[i] for i in sides]
+
+
 class BinDiffDatabase:
     """A .BinDiff file, opened for reading or for editing.
 
@@ -138,13 +153,21 @@ class BinDiffDatabase:
             raise FileNotFoundError(f"cannot open {path}: {exc}") from exc
         connection.row_factory = sqlite3.Row
         db = cls(connection, path, read_only)
-        db._check_schema()
+        try:
+            db._check_schema()
+        except Exception:
+            connection.close()
+            raise
         return db
 
     def _check_schema(self) -> None:
         names = {row["name"] for row in self._connection.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         missing = {"function", "functionalgorithm", "file"} - names
+        # BinDiff 7 results can predate the optional names on function rows.
+        columns = {r[1] for r in self._connection.execute("PRAGMA table_info(function)")}
+        self._has_names = {"name1", "name2"} <= columns
+        self._names = "f.name1, f.name2" if self._has_names else "'' AS name1, '' AS name2"
         if missing:
             raise ValueError(
                 f"{self._path} is not a .BinDiff database "
@@ -187,7 +210,7 @@ class BinDiffDatabase:
     def matches(self, order_by_similarity: bool = True) -> List[FunctionMatch]:
         order = "ORDER BY f.similarity DESC" if order_by_similarity else "ORDER BY f.id"
         rows = self._connection.execute(f"""
-            SELECT f.id, f.address1, f.name1, f.address2, f.name2,
+            SELECT f.id, f.address1, f.address2, {self._names},
                    f.similarity, f.confidence, f.flags,
                    COALESCE(a.name, '') AS algorithm,
                    f.commentsported, f.basicblocks, f.edges, f.instructions
@@ -236,27 +259,33 @@ class BinDiffDatabase:
             raise ValueError("pass exactly one of primary= or secondary=")
         column = "address1" if primary is not None else "address2"
         address = _to_signed(primary if primary is not None else secondary)
+        return self._lookup_match(column, address)
+
+    def match_by_id(self, match_id: int) -> Optional[FunctionMatch]:
+        """Look up one selected row by its database ID."""
+        return self._lookup_match("id", match_id)
+
+    def _lookup_match(self, column: str, value: int) -> Optional[FunctionMatch]:
         row = self._connection.execute(f"""
-            SELECT f.id, f.address1, f.name1, f.address2, f.name2,
+            SELECT f.id, f.address1, f.address2, {self._names},
                    f.similarity, f.confidence, f.flags,
                    COALESCE(a.name, '') AS algorithm,
                    f.commentsported, f.basicblocks, f.edges, f.instructions
             FROM function AS f
             LEFT JOIN functionalgorithm AS a ON f.algorithm = a.id
             WHERE f.{column} = ?
-        """, (address,)).fetchone()
+        """, (value,)).fetchone()
         return self._row_to_match(row) if row else None
 
     def files(self) -> List[FileInfo]:
         """The two input binaries. Counts include library code."""
-        rows = self._connection.execute("""
-            SELECT id, filename, exefilename, hash,
+        rows = _ordered_file_rows(self._connection, """
+            id, filename, exefilename, hash,
                    functions + libfunctions AS functions,
                    calls,
                    basicblocks + libbasicblocks AS basicblocks,
                    edges + libedges AS edges,
                    instructions + libinstructions AS instructions
-            FROM file ORDER BY id
         """)
         return [FileInfo(id=r["id"], filename=r["filename"],
                          exe_filename=r["exefilename"], hash=r["hash"],
@@ -459,12 +488,13 @@ class BinDiffDatabase:
         # Counts are left at 0: they describe how much of the two functions the
         # differ managed to pair up, and a manual match has paired nothing at
         # the basic block level. Running an incremental diff would fill them in.
-        self._connection.execute(
-            "INSERT INTO function VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (next_id,
-             _to_signed(primary_address), name_primary,
-             _to_signed(secondary_address), name_secondary,
-             1.0, 1.0, 0, algorithm_id, 0, 0, 0, 0, 0))
+        fields = [next_id, _to_signed(primary_address), _to_signed(secondary_address)]
+        if self._has_names:
+            fields.insert(2, name_primary)
+            fields.append(name_secondary)
+        fields.extend([1.0, 1.0, 0, algorithm_id, 0, 0, 0, 0, 0])
+        placeholders = ",".join("?" * len(fields))
+        self._connection.execute(f"INSERT INTO function VALUES ({placeholders})", fields)
         return self.find_match(primary=primary_address)
 
     def delete_matches(self, ids: Sequence[int]) -> int:
@@ -521,7 +551,7 @@ class BinDiffDatabase:
         self._require_writable()
         updates = [(name, match_id) for match_id, name in dict(names).items()
                    if name]
-        if not updates:
+        if not updates or not self._has_names:
             return 0
         self._connection.executemany(
             "UPDATE function SET name1 = ? WHERE id = ?", updates)

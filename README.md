@@ -43,6 +43,54 @@ a plausible match into a misleading name.
   describes one disassembly. A `.BinDiff` file is the SQLite result of comparing
   two of them. Keep both exports for graph and unmatched-function views.
 
+## Browser workbench
+
+With a wheel containing the workbench installed, run:
+
+```sh
+bindiff-ng serve --port 8710
+```
+
+Open [the local workbench](http://127.0.0.1:8710/) and choose two trusted
+`.BinExport` files. The native engine runs locally. Browsing the result
+doesn't edit an IDB. The browser service binds to loopback only. Other
+processes on this machine can reach it, so stop it with Ctrl+C when done.
+Uploaded exports and cached comparisons persist under
+`~/.cache/bindiff-server` across restarts. Use `--cache-dir DIR` to isolate
+a project and remove that directory after stopping the server to clear it.
+
+- **Workspaces** groups labeled exports by project. Add a version for each
+  build, choose primary and secondary, then click **Compare versions**.
+  Removing a version drops its workspace entry and keeps the cached file.
+- **Matching** starts with the default steps. Choose Experimental or change
+  the order, confidence and inclusion of function and basic-block steps.
+  The code similarity forwarding checkbox and the standalone subgroup
+  forwarding step are independent. Apply settings before comparing.
+  The browser remembers the last successful pair and its settings locally.
+  Custom runs use a fresh native worker and separate cached results.
+- **Sync IDA** links the selected function to IDA. In the updated plugin,
+  choose **Edit → Plugins → BinDiff → Toggle browser sync** and enter the
+  service port (8710 by default). Click **Sync IDA** in the browser results.
+  Selecting a row jumps to the corresponding function in IDA. Moving to
+  another matched function in IDA selects its row, clearing filters if needed.
+  The input hash must identify exactly one side, and function addresses must
+  agree with the open database. One browser comparison can sync per service.
+  Toggle the IDA action again to stop polling.
+
+From a checkout with the native Python extension built, refresh the frontend
+before packaging and run from the repository root:
+
+```sh
+(cd web && node check-lock.mjs && npm ci --ignore-scripts && npm audit signatures && npm test && npm run build)
+PYTHONPATH=python python -m bindiff.server --workbench --port 8710
+```
+
+Node.js is only needed to build the frontend. Library users can continue
+to call `import bindiff` without starting a service.
+
+See the [feature checklist and browser test commands](web/README.md) for
+the current scope, including which operations still require IDA.
+
 ## IDA workbench
 
 ### Choose matching algorithms
@@ -102,6 +150,19 @@ pairs `_cexit` with `_free` at **1.00 similarity** using address sequence.
 That score describes how closely the bodies line up. It doesn’t establish
 that the functions do the same job. Open **Graphs** to compare flow graphs
 before verifying the pair or replacing it by hand.
+
+With both matching exports available, **Graphs** aligns the exported blocks
+side by side. Drag to pan, double-click a primary block to jump in IDA, or
+choose **Font…** to save a graph font. Red marks unpaired blocks. Amber marks
+a changed operand or an unpaired instruction. Green indicates alignment, not
+semantic identity. Missing or unverifiable exports fall back to the live
+primary graph.
+
+Use `changed:operands` on new comparisons to find operand changes within
+matched instructions. The engine skips missing data, marked relocations,
+PC-relative and absolute memory references, and direct call targets.
+Older results need a new comparison to populate this flag. The paired viewer
+can still highlight operand differences from the original exports.
 
 ### Narrow the table
 

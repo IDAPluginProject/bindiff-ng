@@ -14,6 +14,30 @@ from typing import Dict, Optional
 from bindiff.comments import portable_comments as _portable_comments
 
 
+def primary_warning(path: str, hashes: Dict[int, bytes]) -> str:
+    """Check the recorded primary before replacing the current session.
+
+    Compare like algorithms only. Older exports may store a SHA-1 digest,
+    which IDA does not provide. Never treat missing evidence as a match.
+    """
+    from bindiff.database import BinDiffDatabase
+
+    with BinDiffDatabase.open(path) as db:
+        files = db.files()
+    if len(files) != 2:
+        raise ValueError("Expected two files in the saved comparison")
+    primary, secondary = files
+    expected = (primary.hash or "").strip().lower()
+    actual = hashes.get(len(expected) // 2)
+    if not actual or not any(actual) or len(actual) * 2 != len(expected):
+        return "Cannot verify the primary input hash. Check the original IDB before porting."
+    if actual.hex() == expected:
+        return ""
+    if actual.hex() == (secondary.hash or "").strip().lower():
+        return "This IDB is the secondary input. Open the primary IDB instead."
+    return "The saved comparison belongs to a different primary input."
+
+
 def _describe_comments(planned, result) -> str:
     """What happened to the comments, in enough detail to act on.
 
@@ -69,10 +93,16 @@ class BinDiffController:
         """Opens a .BinDiff file, replacing whatever was open."""
         from bindiff import BinDiffDatabase
 
+        candidate = BinDiffDatabase.open(path, read_only=read_only)
+        try:
+            candidate.files()
+            candidate.num_matches()
+        except Exception:
+            candidate.close()
+            raise
         if self._database is not None:
             self._database.close()
-            self._database = None
-        self._database = BinDiffDatabase.open(path, read_only=read_only)
+        self._database = candidate
         self._binexports = (None, None)
         self._details = None
         self._functions = {}

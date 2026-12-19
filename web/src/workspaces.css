@@ -1,0 +1,10 @@
+.workspaces { width:min(620px,94vw); background:var(--surface); color:inherit; padding:22px; border:1px solid var(--edge); border-radius:12px }
+.workspaces::backdrop { background:#050912bb }
+.workspaces fieldset { display:flex; flex-direction:column; align-items:stretch; margin:18px 0 0 }
+.workspaces form, .workspaces div { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap }
+.workspaces input:not([type=radio]), .workspaces select { min-width:0; flex:1 1 145px; background:#10151d; padding:8px; border:1px solid var(--edge); border-radius:6px }
+.workspaces table { border-collapse:collapse; text-align:center; font-size:13px }
+.workspaces th:first-child, .workspaces td:first-child { text-align:left; overflow-wrap:anywhere }
+.workspaces td { border-top:1px solid var(--edge); padding:6px 0 }
+.workspaces small { display:block; font:11px var(--mono) }
+.workspaces input[type=radio] { cursor:pointer; accent-color:var(--cyan) }

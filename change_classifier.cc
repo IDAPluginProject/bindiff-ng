@@ -128,6 +128,10 @@ void ClassifyChanges(FixedPoint* fixed_point) {
   const auto& basic_block_fixed_points =
       fixed_point->GetBasicBlockFixedPoints();
   for (const auto& basic_block : basic_block_fixed_points) {
+    if (!fixed_point->HasFlag(CHANGE_OPERANDS) &&
+        basic_block.HasOperandChanges()) {
+      fixed_point->SetFlag(CHANGE_OPERANDS);
+    }
     if (InstructionsChanged(primary, secondary, basic_block)) {
       fixed_point->SetFlag(CHANGE_INSTRUCTIONS);
 
@@ -195,8 +199,6 @@ void ClassifyChanges(FixedPoint* fixed_point) {
   if (primary.GetLoopCount() != secondary.GetLoopCount()) {
     fixed_point->SetFlag(CHANGE_LOOPS);
   }
-
-  // TODO(cblichmann): Check for changes in operands.
 
   // The same bytes up to the addresses they refer to are the same code, and
   // the pair is scored that way. What was found above then only says that the

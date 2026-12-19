@@ -31,6 +31,8 @@ import hashlib
 import json
 import logging
 import os
+import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -82,6 +84,7 @@ class DiffResult:
     #: Reported because it is the whole reason the service exists.
     cached: bool = False
     elapsed_ms: int = 0
+    config_id: Optional[str] = None
 
     def to_json(self) -> dict:
         return {
@@ -211,26 +214,47 @@ class BinDiffService:
         return [FunctionInfo(address=f.address, name=f.best_name)
                 for f in read_functions(str(path))]
 
-    def database_for(self, primary_id: str, secondary_id: str) -> Path:
+    def database_for(self, primary_id: str, secondary_id: str,
+                     config_id: Optional[str] = None) -> Path:
         # Ordered: diffing is not symmetric, and the primary is the side whose
         # names and comments get ported, so a-vs-b is not b-vs-a.
-        return self._results_dir / f"{primary_id[:16]}_vs_{secondary_id[:16]}.BinDiff"
+        stem = f"{primary_id[:16]}_vs_{secondary_id[:16]}"
+        if config_id is not None:
+            if not isinstance(config_id, str) or not re.fullmatch("[0-9a-f]{64}", config_id):
+                raise ValueError("Invalid matching configuration ID.")
+            stem += "_" + config_id
+        return self._results_dir / (stem + ".BinDiff")
 
     def diff(self, primary_id: str, secondary_id: str,
-             force: bool = False) -> DiffResult:
+             force: bool = False, *, options: Optional[dict] = None) -> DiffResult:
         """Compares two uploaded exports, reusing a previous result if there is
-        one. `force` re-runs even when a cached result exists, which is what a
-        configuration change needs."""
+        one. Ordered matching options have separate caches. Use `force` to
+        re-run an existing comparison."""
         primary = self.exports.get(primary_id)
         secondary = self.exports.get(secondary_id)
-        database = self.database_for(primary_id, secondary_id)
+        snapshot = None
+        config_id = None
+        if options is not None:
+            from .matching import catalog, validate_config
+
+            validate_config(options)
+            # The browser accepts only known steps, never arbitrary sidecar names.
+            for key, steps in catalog().items():
+                names = {step["name"] for step in steps}
+                if any(step["name"] not in names for step in options[key]):
+                    raise ValueError("Unknown matching step.")
+            snapshot = json.dumps(options, sort_keys=True, allow_nan=False)
+            config_id = digest_of(snapshot.encode())
+        database = self.database_for(primary_id, secondary_id, config_id)
 
         started = time.monotonic()
         with self._locks_guard:
             self._in_flight += 1
         try:
-            return self._diff_locked(primary_id, secondary_id, primary,
-                                     secondary, database, force, started)
+            result = self._diff_locked(primary_id, secondary_id, primary,
+                                       secondary, database, force, started, snapshot)
+            result.config_id = config_id
+            return result
         finally:
             with self._locks_guard:
                 self._in_flight -= 1
@@ -242,12 +266,10 @@ class BinDiffService:
             return self._in_flight > 0
 
     def _diff_locked(self, primary_id, secondary_id, primary, secondary,
-                     database, force, started) -> DiffResult:
+                     database, force, started, snapshot) -> DiffResult:
         with self._lock_for((primary_id, secondary_id)):
             cached = database.is_file() and not force
             if not cached:
-                bindiff = self._bindiff()
-
                 def report(state):
                     # Cheap enough to do on every call: the engine reports once
                     # per matching step and once per propagation round, not per
@@ -259,8 +281,29 @@ class BinDiffService:
                     }
                     return True
 
-                code = bindiff.diff(str(primary), str(secondary),
-                                    str(database), progress=report)
+                if snapshot is None:
+                    code = self._bindiff().diff(str(primary), str(secondary),
+                                                str(database), progress=report)
+                else:
+                    # Native confidence values persist for the process lifetime.
+                    # Publish only completed worker output to graph readers.
+                    from tempfile import TemporaryDirectory
+                    from .headless import run_headless
+
+                    with TemporaryDirectory(dir=self._results_dir) as tmp:
+                        output = Path(tmp) / database.name
+                        stage = run_headless([
+                            "diff", str(primary), str(secondary), str(output),
+                            "--matching-json", snapshot,
+                        ], interpreter=Path(sys.executable), on_progress=lambda record: report({
+                            **record, "step_name": record["message"],
+                            "matches": record.get("matches") or 0,
+                        }))
+                        if not stage.ok:
+                            self._progress = {}
+                            raise RuntimeError(stage.message)
+                        output.replace(database)
+                        code = 0
                 if code != 0:
                     # Never leave a partial result behind to be served as a
                     # cache hit on the next request.
@@ -504,7 +547,7 @@ class _Handler(BaseHTTPRequestHandler):
 def make_server(service: BinDiffService, host: str = "127.0.0.1",
                 port: int = 0,
                 socket_timeout: float = 30.0,
-                idle_timeout: float = 0.0) -> ThreadingHTTPServer:
+                idle_timeout: float = 0.0, *, workbench: bool = False) -> ThreadingHTTPServer:
     """Builds a server bound to `host:port`.
 
     Port 0 asks the OS for a free one, which is what tests use; read it back
@@ -524,8 +567,16 @@ def make_server(service: BinDiffService, host: str = "127.0.0.1",
     if watchdog is not None:
         watchdog.set_busy_probe(service.busy)
 
-    handler = type("BoundHandler", (_Handler,),
+    bases = (_Handler,)
+    if workbench:
+        if host not in ("127.0.0.1", "localhost"):
+            raise ValueError("Workbench requires a loopback host")
+        host = "127.0.0.1"
+        from .web_api import WorkbenchRoutes
+        bases = (WorkbenchRoutes, _Handler)
+    handler = type("BoundHandler", bases,
                    {"service": service, "timeout": socket_timeout,
+                    "upload_limit": MAX_UPLOAD_BYTES,
                     "watchdog": watchdog})
     server = ThreadingHTTPServer((host, port), handler)
     if watchdog is not None:
@@ -541,6 +592,8 @@ def main(argv=None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--workbench", action="store_true",
+                        help="Serve the browser workbench on loopback")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8710)
     parser.add_argument("--cache-dir",
@@ -559,7 +612,7 @@ def main(argv=None) -> int:
 
     service = BinDiffService(Path(args.cache_dir))
     server = make_server(service, args.host, args.port,
-                         idle_timeout=args.idle_timeout)
+                         idle_timeout=args.idle_timeout, workbench=args.workbench)
     host, port = server.server_address[:2]
     logger.info("bindiff service on http://%s:%s, cache in %s",
                 host, port, args.cache_dir)
@@ -576,6 +629,13 @@ def main(argv=None) -> int:
             watchdog.stop()
         server.server_close()
     return 0
+
+
+def cli():
+    import sys
+    if sys.argv[1:2] != ["serve"]:
+        raise SystemExit("usage: bindiff-ng serve [--port PORT] [--cache-dir DIR]")
+    return main(["--workbench", *sys.argv[2:]])
 
 
 if __name__ == "__main__":

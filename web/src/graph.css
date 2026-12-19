@@ -1,0 +1,33 @@
+.cfg {
+  color: #93a3b8; background: #0d1117; display: grid;
+  grid-template-rows: auto minmax(0,1fr) auto; height: 100%; min-width: 0;
+  font: 12px/1.4 ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  container-type: inline-size;
+}
+.cfg-sides, .cfg-bar { display:flex; align-items:center; background:#151b23; }
+.cfg-sides { border-bottom:1px solid #293442; }
+.cfg-sides span { width:50%; color:#52d9e7; text-align:center; padding:8px 0; }
+.cfg-sides span+span { color:#ae9afd; border-left:1px solid #293442; }
+.cfg-sides small { color:#93a3b8; }
+.cfg-viewport { position:relative; cursor:grab; touch-action:none; user-select:none; overflow:hidden; background:radial-gradient(#26303d .7px, transparent .85px) 0 0/17px 17px; }
+.cfg-viewport:active { cursor:grabbing; }
+.cfg-viewport:focus-visible { outline:1px solid #52d9e7; outline-offset:-2px }
+.cfg-viewport span { position:absolute; top:45%; width:100%; left:0; text-align:center }
+.cfg-node { color:#52d9e7 }
+.cfg-node>rect { fill:#151e28; stroke:#375565 }
+.cfg-node.changed>rect { stroke:#b28744 }
+.cfg-node.missing { color:#ff8793 }
+.cfg-node.missing>rect { stroke:#a45661; fill:#261d25 }
+.cfg-node:hover>rect { stroke:currentColor }
+.cfg-bar { gap:4px; padding:5px 10px; border-top:1px solid #293442; font-size:11px; }
+.cfg-bar span { margin-right:10px }
+.cfg-bar span::before { display:inline-block; content:''; background:#ffc56a; width:7px; height:7px; margin-right:6px; border-radius:2px }
+.cfg-bar span+span::before { background:#ff8793 }
+.cfg-bar button:first-of-type { margin-left:auto }
+.cfg-bar button { background:none; color:#b0bfd1; display:grid; place-items:center; padding:6px; border:0; border-radius:4px; cursor:pointer }
+.cfg-bar button:hover { color:white; background:#293442 }
+.cfg-bar output { min-width:44px; text-align:center }
+@container (max-width:425px) { .cfg-bar span { display:none } .cfg-sides small { display:none } }
+.cfg-overview { position:absolute; bottom:10px; right:8px; width:34px; height:min(35%,160px); cursor:ns-resize; background:#0d1117ec; box-shadow:0 0 0 4px #0d1117ec; }
+.cfg-overview canvas { width:100%; height:100%; display:block }
+.cfg-overview div { position:absolute; width:100%; min-height:3px; outline:1px solid #52d9e7; background:#52d9e72b }

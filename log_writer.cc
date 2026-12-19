@@ -99,7 +99,11 @@ absl::Status ResultsLogWriter::Write(const CallGraph& call_graph1,
     result << i->first << padding << ":" << std::setw(7) << std::setprecision(2)
            << i->second << "\n";
   }
-  result << "\n"
+  // Keep the marker adjacent to the first data row for existing readers.
+  result << "\nMatched function columns (tab-separated): "
+         << "primary address, secondary address, similarity, confidence, "
+         << "primary MD index, secondary MD index, primary library flag, "
+         << "secondary library flag, algorithm, primary name, secondary name\n"
          << " --------- matched " << std::dec << fixed_points.size() << " of "
          << counts[Counts::kFunctionsPrimaryNonLibrary] << "/"
          << counts[Counts::kFunctionsSecondaryNonLibrary] << " ("
