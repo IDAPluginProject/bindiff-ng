@@ -7,6 +7,7 @@ from time import monotonic
 
 from .database import BinDiffDatabase
 from .web_api import _export_id
+from .web_review import reviewed_path
 
 _lock = Lock()
 _TTL = 5
@@ -46,7 +47,7 @@ def sync_request(service, body):
                 match = body["match"]
                 if type(match) is not int or not 0 < match < 2**63 or not path.is_file():
                     raise ValueError("Invalid sync target.")
-                with BinDiffDatabase.open(str(path)) as db:
+                with BinDiffDatabase.open(str(reviewed_path(path))) as db:
                     if not db.match_by_id(match):
                         raise ValueError("Unknown match.")
                 if current is None:
@@ -69,7 +70,7 @@ def sync_request(service, body):
             raise ValueError("Invalid function address.")
         if not current or not current.path.is_file():
             return {}
-        with BinDiffDatabase.open(str(current.path)) as db:
+        with BinDiffDatabase.open(str(reviewed_path(current.path))) as db:
             sides = [(side, file.hash.lower()) for side, file in
                      zip(("primary", "secondary"), db.files())
                      if file.hash and file.hash.lower() in hashes]

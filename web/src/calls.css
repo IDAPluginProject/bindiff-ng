@@ -1,0 +1,25 @@
+.calls {
+  width:min(960px,96vw); max-height:86dvh; color:#e6edf6; background:var(--surface);
+  border:1px solid var(--edge); border-radius:12px; padding:20px; font:14px/1.45 system-ui;
+  --indent:20px;
+}
+.calls[open] { display:flex; flex-direction:column; gap:8px }
+.calls::backdrop { background:#05090fcc }
+.calls header, .calls .call-row { display:flex; align-items:center; gap:6px }
+.calls header { justify-content:space-between }
+.calls p, .calls small { color:var(--muted); font-size:12px }
+.calls .call-pair {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); flex:1; min-width:0;
+  gap:12px; text-align:left; padding:7px; font:13px var(--mono);
+}
+.calls .call-pair span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.calls .call-center { background:#193141; border-radius:5px }
+.calls .call-tree { overflow:auto; min-height:0; scrollbar-gutter:stable }
+.calls summary { cursor:pointer; padding:8px 0; font-weight:600 }
+.calls ul { list-style:none; margin:0 0 0 9px; padding:0; border-left:1px solid #455468 }
+.calls li { padding:2px 0 2px var(--indent); position:relative; min-width:380px }
+.calls li::before { content:''; position:absolute; top:18px; left:0; width:var(--indent); border-top:1px solid #455468 }
+.calls .call-row > button:first-child { width:26px; padding:6px 0 }
+.calls .call-row + p { padding:4px 32px }
+.calls .call-pair:disabled { opacity:.8; background:transparent }
+.calls .call-pair:enabled:hover { background:#203844 }

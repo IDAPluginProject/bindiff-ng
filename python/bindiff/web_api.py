@@ -18,7 +18,15 @@ def _export_id(value):
 
 def _compare(service, primary, secondary, options):
     result = service.diff(primary, secondary, options=options)
-    with BinDiffDatabase.open(result.database) as db:
+    from .web_review import reviewed_path, unmatched
+
+    source = Path(result.database)
+    path = reviewed_path(source)
+    reviewed = path != source
+    with BinDiffDatabase.open(str(path)) as db:
+        rows = db.matches()
+        remaining = (unmatched(service, primary, secondary, rows) if reviewed else
+                     dict(primary=result.unmatched_primary, secondary=result.unmatched_secondary))
         matches = [
             dict(id=m.id, address_primary=hex(m.address_primary),
                  address_secondary=hex(m.address_secondary),
@@ -26,14 +34,14 @@ def _compare(service, primary, secondary, options):
                  similarity=m.similarity, confidence=m.confidence,
                  flags=m.flags, algorithm=m.algorithm,
                  basic_blocks=m.basic_blocks, instructions=m.instructions)
-            for m in db.matches()
+            for m in rows
         ]
     return dict(primary=primary, secondary=secondary, matches=matches,
                 **({'config_id': result.config_id} if result.config_id else {}),
                 similarity=result.similarity, confidence=result.confidence,
                 elapsed_ms=result.elapsed_ms, cached=result.cached,
-                unmatched_primary=len(result.unmatched_primary),
-                unmatched_secondary=len(result.unmatched_secondary))
+                reviewed=reviewed, unmatched_primary=len(remaining["primary"]),
+                unmatched_secondary=len(remaining["secondary"]))
 
 
 def _side(graph, changed):
@@ -60,7 +68,8 @@ def _graph(service, query):
     path = service.database_for(primary, secondary, params.get("config_id", [None])[0])
     if not path.is_file():
         raise FileNotFoundError
-    with BinDiffDatabase.open(str(path)) as db:
+    from .web_review import reviewed_path
+    with BinDiffDatabase.open(str(reviewed_path(path))) as db:
         row = db.match_by_id(match)
         if row is None:
             raise FileNotFoundError
@@ -71,6 +80,16 @@ def _graph(service, query):
         changes = changed_addresses(left[0], right[0], db.instruction_matches(match))
     return dict(primary=_side(left, changes[0]), secondary=_side(right, changes[1]),
                 pairs=[[hex(a), hex(b)] for a, b in pairs])
+
+
+def _runtime(path):
+    # Count direct pairs against the original run. Manual review must not
+    # rewrite the historical contribution of a matcher.
+    with BinDiffDatabase.open(str(path)) as db:
+        functions = db.algorithms()
+        return dict(steps=[dict(name=name, level="function" if name in functions else "block",
+                                **counters)
+                           for name, counters in db.algorithm_statistics().items()])
 
 
 def _validate_export(data):
@@ -172,7 +191,8 @@ class WorkbenchRoutes:
                     raise ValueError("Incomplete upload.")
                 _validate_export(data)
                 return self._send_json(dict(ok=True, id=self.service.upload(data)))
-            if self.path not in ("/api/compare", "/diff", "/api/workspaces", "/api/sync"):
+            if self.path not in ("/api/compare", "/diff", "/api/workspaces", "/api/sync",
+                                  "/api/stats", "/api/calls", "/api/lineage", "/api/review"):
                 return self._error(404, "Unknown route.")
             request = json.loads(self._read_body())
             if not isinstance(request, dict):
@@ -189,7 +209,23 @@ class WorkbenchRoutes:
             if self.path == "/diff":
                 result = self.service.diff(a, b, force=bool(request.get("force")))
                 return self._send_json({"ok": True, **result.to_json()})
-            self._send_json(_compare(self.service, a, b, request.get("options")))
+            if self.path == "/api/compare":
+                return self._send_json(_compare(self.service, a, b, request.get("options")))
+            path = self.service.database_for(a, b, request.get("config_id"))
+            if not path.is_file():
+                return self._error(404, "Comparison missing. Compare the versions first.")
+            if self.path == "/api/stats":
+                return self._send_json(_runtime(path))
+            if self.path == "/api/calls":
+                from .web_calls import calls_request
+                return self._send_json(calls_request(self.service, request))
+            if self.path == "/api/lineage":
+                from .web_lineage import lineage_request
+                return self._send_json(lineage_request(self.service, request))
+            from .web_review import review_request
+            return self._send_json(review_request(self.service, request))
+        except FileNotFoundError:
+            self._error(404, "Comparison or function not found.")
         except ValueError as exc:
             self._error(400, str(exc))
         except Exception:

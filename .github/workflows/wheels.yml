@@ -467,3 +467,6 @@ jobs:
                   "$py" -m pip install --only-binary=:all: playwright==1.66.1
                   "$py" web/smoke.py --executable "$chrome"
                   "$py" web/workspaces_smoke.py --executable "$chrome"
+                  "$py" web/calls_smoke.py --executable "$chrome"
+                  "$py" web/lineage_smoke.py --executable "$chrome"
+                  "$py" web/review_smoke.py --executable "$chrome"

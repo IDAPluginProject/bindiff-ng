@@ -88,6 +88,12 @@ PYTHONPATH=python python -m bindiff.server --workbench --port 8710
 Node.js is only needed to build the frontend. Library users can continue
 to call `import bindiff` without starting a service.
 
+On an open comparison, expand **Call graph** branches, trace **Lineage**
+through adjacent workspace versions, or sort **Runtime stats** to find costly
+matching steps. **Review & unmatched** lets you compare candidate disassembly
+and edit matches with persistent undo and redo. Review edits live in a local
+copy. The original engine result and the IDB stay unchanged.
+
 See the [feature checklist and browser test commands](web/README.md) for
 the current scope, including which operations still require IDA.
 

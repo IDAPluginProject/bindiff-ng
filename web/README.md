@@ -5,12 +5,35 @@
 | Workflow | Current scope |
 | --- | --- |
 | Compare builds | Upload trusted BinExports, run the native engine locally, watch progress and reopen cached results. Exporting a live IDB still requires IDA. |
-| Explore matches | Search both names, addresses and algorithm names. Filter changed, perfect and operand matches. Keyboard navigation works over the virtualized table. Unmatched functions are counts only. |
-| Inspect control flow | Paired blocks, instruction changes, pan, zoom, fit and a minimap for long graphs. No proprietary graph library. A whole-program call graph is still missing. |
+| Explore matches | Search both names, addresses and algorithm names. Filter changed, perfect and operand matches. Keyboard navigation works over the virtualized table. Search unmatched non-library functions on either side and compare their disassembly. |
+| Inspect control flow | Paired blocks, instruction changes, pan, zoom, fit and a minimap for long graphs. No proprietary graph library. Expand paired caller and callee branches from the selected match. |
 | Sync IDA | Opt in on both sides. Matched functions sync both ways for one active browser comparison. Rebasing and arbitrary instruction jumps are outside this scope. |
-| Work across versions | Store named collections of labeled exports in SQLite. Compare any ordered pair after restarting. No automatic lineage across three or more versions. |
-| Tune matching | Select presets, edit ordered function and block steps, confidence and subgroup forwarding. The browser keeps the last successful settings. Per-step timing and downstream counts remain in IDA and Python. |
-| Edit results | Keep match deletion, name and comment import, and global review in IDA. The browser does not write to the IDB. |
+| Work across versions | Store named collections of labeled exports in SQLite. Compare any ordered pair after restarting. Trace one function through adjacent builds in saved order. |
+| Tune matching | Select presets, edit ordered function and block steps, confidence and subgroup forwarding. The browser keeps the last successful settings. Sort or filter original runtime counters by function or basic-block algorithm. |
+| Edit results | Confirm, remove or manually pair functions in a local copy with persistent undo/redo. Import names and comments in IDA. |
+
+## Exploring a result
+
+- **Call graph** centers on the selected function. Expand callers or callees
+  in place, or choose a matched row to move the selection in the workbench
+  and any linked IDA. A dash indicates that only one side has that edge.
+  A recursive edge stops expansion along that branch.
+- **Lineage** starts at the primary function. Choose a workspace containing
+  that export, then trace. Adjacent comparisons run in insertion order with
+  the current settings. The trace reads reviewed matches, stops in each
+  direction at the first missing link and leaves further versions unknown.
+  A path through several matches does not establish semantic equivalence.
+- **Runtime stats** shows the original native run, including zero-match steps.
+  Sort by exclusive milliseconds, invocations, direct matches, share or
+  downstream matches. Downstream counts can overlap. A dash means the
+  measurement was unavailable.
+- **Review & unmatched** lets you confirm or remove the selected pair. Pick
+  an unmatched function on each side and use **Compare code** to inspect
+  their disassembly before adding a pair. Manual additions have no inferred
+  instruction or basic-block matches. Edits and undo history live alongside
+  the cached comparison. A new edit after undo replaces the redo branch.
+  A forced engine rerun starts a new history. The original scores and IDB
+  stay unchanged.
 
 ## Building and reviewing updates
 
@@ -48,7 +71,13 @@ Run from the repository root with Python Playwright installed. Pass
 - `python web/smoke.py` compares real Insider exports, changes the matcher
   profile, checks paired graphs and reopens the cached comparison.
 - `python web/workspaces_smoke.py` saves three versions and restarts the server
-  before comparing in reverse order. Both native tests run on the macOS wheel
-  build and require an installed wheel or a built checkout on PYTHONPATH.
+  before comparing in reverse order. The macOS wheel build runs these and the following three native tests
+  against the installed wheel.
+- `python web/calls_smoke.py` exercises call expansion and navigation with
+  a simulated IDA client.
+- `python web/lineage_smoke.py` uses two Insider exports plus two copies with
+  distinct metadata to verify a four-entry trace and a deliberate gap.
+- `python web/review_smoke.py` verifies candidate previews and persisted
+  undo/redo across browser reloads.
 - `python web/ida_smoke.py --ida /path/to/ida` additionally requires a licensed
   IDA 9 GUI. It runs against a disposable fixture locally.

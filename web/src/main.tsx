@@ -1,3 +1,7 @@
+import Calls from './Calls'
+import Lineage from './Lineage'
+import Runtime from './Runtime'
+import Review from './Review'
 import Settings, {type Options} from "./Settings"
 import Workspaces from "./Workspaces"
 import IdaSync from "./IdaSync"
@@ -21,7 +25,8 @@ export interface Match {
   instructions: number
 }
 export interface Pair { options?: Options|null; primary: string; secondary: string; names: [string, string] }
-interface Result extends Pair {
+export interface Result extends Pair {
+  reviewed?: boolean
   config_id?: string
   matches: Match[]
   unmatched_primary: number
@@ -167,6 +172,8 @@ function Detail({result, match:m}: {result:Result; match:Match}) {
   const [graph, setGraph] = useState<GraphData>()
   const [error, setError] = useState('')
   useEffect(()=>{
+    setGraph(undefined)
+    setError('')
     const ctrl = new AbortController()
     const params = new URLSearchParams({primary:result.primary,secondary:result.secondary,match:String(m.id)})
     if(result.config_id) params.set('config_id',result.config_id)
@@ -185,7 +192,7 @@ function Detail({result, match:m}: {result:Result; match:Match}) {
 }
 
 const height = 58
-function Results({result:r}: {result:Result}) {
+function Results({result:r,update}: {result:Result;update:(result:Result)=>void}) {
   const [query,setQuery] = useState('')
   const [filter,setFilter] = useState('all')
   // Start on a meaningful change without reordering the engine's results.
@@ -235,12 +242,35 @@ function Results({result:r}: {result:Result}) {
   const first = Math.max(0,Math.floor(view.top/height)-4)
   const end = Math.ceil((view.top+view.height)/height)+4
   const match=rows[selection]
+  async function refresh(id?:number) {
+    const {primary,secondary,options,names} = r
+    const data = await request<Result>('/api/compare', {
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({primary,secondary,options})
+    })
+    const wanted = data.matches.findIndex(m=>m.id === (id ?? match?.id))
+    const index = wanted < 0 ? Math.max(0, Math.min(selection, data.matches.length-1)) : wanted
+    update({...data,names,options})
+    setQuery('')
+    setFilter('all')
+    setSelection(index)
+    requestAnimationFrame(()=>{
+      if(list.current) list.current.scrollTop = Math.max(0,index*height - 2*height)
+    })
+  }
   return <main className="results">
     <div className="summary">
       <div><span className="primary">A</span><strong title={r.names[0]}>{r.names[0]}</strong><ArrowRight size={15}/><span className="secondary">B</span><strong title={r.names[1]}>{r.names[1]}</strong></div>
       <IdaSync key={[r.primary,r.secondary,r.config_id].join(":")} config_id={r.config_id} primary={r.primary} secondary={r.secondary} matches={r.matches} match={match} select={selectFromIda}/>
       <div><b>{percent(r.similarity)}</b> similarity <b>{percent(r.confidence)}</b> confidence <span>{r.cached?'Cached':r.elapsed_ms+' ms'}</span></div>
     </div>
+    <nav className="explore" aria-label="Explore comparison">
+      <Calls result={r} match={match} select={selectFromIda}/>
+      <Lineage result={r} match={match} select={selectFromIda}/>
+      <Runtime result={r}/>
+      <Review result={r} match={match} refresh={refresh}/>
+      {r.reviewed && <small>Reviewed copy · scores reflect the original run</small>}
+    </nav>
     <div className="workspace">
       <aside className="matches">
         <div className="tools">
@@ -292,7 +322,7 @@ function App() {
       <div className="local"><Check size={14}/> Local service</div>
       {result && !creating && <button onClick={()=>setCreating(true)}><Plus size={16}/>New comparison</button>}
     </header>
-    {result && !creating ? <Results result={result}/> : <Start back={result?()=>setCreating(false):undefined} open={r=>{open(r);setCreating(false)}}/>}
+    {result && !creating ? <Results result={result} update={open}/> : <Start back={result?()=>setCreating(false):undefined} open={r=>{open(r);setCreating(false)}}/>}
   </>
 }
 createRoot(document.getElementById('root')!).render(<App/>)

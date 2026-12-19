@@ -1,0 +1,13 @@
+.lineage {width:min(680px,94vw); background:var(--surface); color:inherit; padding:22px; border:1px solid var(--edge); border-radius:12px; overflow-wrap:anywhere}
+.lineage::backdrop {background:#050912bb}
+.lineage header, .lineage > div {display:flex; align-items:center; justify-content:space-between; gap:12px}
+.lineage p {color:var(--muted); margin:12px 0}
+.lineage select {flex:1; min-width:0; padding:9px; background:#10151d; border:1px solid var(--edge); border-radius:6px}
+.lineage ol {padding:0; margin:18px 0 0}
+.lineage li {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,3fr); gap:16px; padding:12px; border-top:1px solid var(--edge)}
+.lineage .anchor {background:#52d9e70c; border-left:3px solid var(--cyan)}
+.lineage .anchor button {margin-top:6px; padding:4px 8px}
+.lineage code {color:var(--cyan); font:13px var(--mono)}
+.lineage section code, .lineage small {display:block}
+.lineage .unknown {color:var(--muted)}
+.lineage .gap, .lineage [role=alert] {color:#ffbc83}

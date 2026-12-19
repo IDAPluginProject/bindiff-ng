@@ -1,0 +1,17 @@
+.runtime {width:min(960px,95vw); max-height:90dvh; padding:20px; border:1px solid #344151; border-radius:12px; background:var(--surface); color:inherit}
+.runtime[open] {display:flex; flex-direction:column; gap:16px}
+.runtime::backdrop {background:#050910bf}
+.runtime-title,.runtime-controls {display:flex; align-items:center; flex-wrap:wrap; gap:8px}
+.runtime-title h2 {font-size:18px; margin-right:auto}
+.runtime-controls [aria-pressed=true] {color:var(--cyan); border-color:var(--cyan)}
+.runtime-controls input {margin-left:auto; min-width:0; padding:8px; border:1px solid #344151; background:#10161e; border-radius:6px}
+.runtime-table {overflow:auto; background:#0f151d; border:1px solid var(--edge); border-radius:8px}
+.runtime-table table {border-spacing:0; width:100%; font:12px/1.4 var(--mono); text-align:right}
+.runtime-table th {position:sticky; top:0; background:#202a36; font-family:system-ui; color:#b6c6dc}
+.runtime-table th button {background:none; border:none; font-weight:600; white-space:nowrap; padding:11px 8px}
+.runtime-table th:first-child, .runtime-table td:first-child {text-align:left; padding-left:14px; min-width:185px}
+.runtime-table td {border-top:1px solid var(--edge); padding:8px 10px; overflow-wrap:anywhere; min-width:80px}
+.runtime-table td[style] {background:linear-gradient(#20576388,#20576388) left center no-repeat}
+.runtime-table tr:hover {background:#192430}
+.runtime-table p {padding:20px; color:var(--muted)}
+.runtime small {font-size:12px; line-height:1.6}

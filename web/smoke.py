@@ -27,6 +27,20 @@ def exercise(page, url):
     result = response.value.json()
     assert result["matches"] and not result["cached"], result.get("error")
 
+    page.get_by_role("button", name="Runtime stats").click()
+    stats = page.get_by_role("dialog", name="Runtime statistics")
+    stats.get_by_label("Search algorithms").fill("address sequence")
+    entry = stats.locator("tbody tr").first
+    expect(entry.locator("td").nth(1)).to_have_text("18")
+    expect(entry.locator("td").nth(4)).to_have_text("21")
+    expect(entry.locator("td").nth(5)).not_to_have_text("—")
+    stats.get_by_label("Search algorithms").clear()
+    stats.get_by_role("button", name="Basic blocks").click()
+    stats.get_by_role("button", name="Direct").click()
+    expect(stats.locator('th[aria-sort="descending"]')).to_have_text("Direct")
+    expect(stats.locator("tbody tr").first).to_be_visible()
+    stats.get_by_label("Close runtime statistics").click()
+
     search = page.get_by_label("Search matches")
     search.fill("no-such-function-in-this-fixture")
     expect(page.get_by_text("No matching rows.", exact=False)).to_be_visible()

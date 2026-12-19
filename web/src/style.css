@@ -111,3 +111,12 @@ h2 { font-size:15px; font-weight:600; overflow-wrap:anywhere }
 .setup { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px }
 .actions { flex-wrap:wrap }
 @media (max-width:1000px) { .summary {flex-wrap:wrap} }
+.results {grid-template-rows:auto auto minmax(0,1fr)}
+.explore {display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:9px 20px; border-bottom:1px solid var(--edge); background:#10161e}
+.explore > button {padding:6px 11px; font-weight:500}
+.explore > button svg {color:var(--cyan)}
+.explore > small {margin-left:auto}
+@media(max-width:600px) {
+  .explore {padding:8px 10px; gap:6px}
+  .explore > button {font-size:12px; padding:6px 8px}
+}

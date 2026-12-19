@@ -69,7 +69,18 @@ def exercise(page, port, ida, tmp):
     search = page.get_by_label("Search matches")
     search.fill(first["address_primary"])
     page.locator(f"#match-{first['id']}").click()
+    # Start from a call edge and follow it into the IDB. The return jump
+    # must also re-center the open graph, even through a restrictive filter.
+    page.get_by_role("button", name="Call graph", exact=True).click()
+    calls = page.get_by_role("dialog", name="Call graph")
+    edge = calls.locator(".call-row").filter(has_text="0x4030a0").first
+    edge.locator(".call-pair").click()
+    first = next(m for m in result["matches"] if m["address_primary"] == "0x4030a0")
+    expect(calls.locator(".call-center")).to_contain_text(first["address_primary"])
+    calls.get_by_label("Close call graph").click()
+    search.fill(first["address_primary"])
     page.get_by_role("button", name="Sync IDA").click()
+    page.get_by_role("button", name="Call graph", exact=True).click()
     proof = tmp / "observed.txt"
     driver = tmp / "drive.py"
     driver.write_text(DRIVER.format(python=str(ROOT / "python"), proof=str(proof),
@@ -80,6 +91,8 @@ def exercise(page, port, ida, tmp):
         try:
             expect(page.locator(f"#match-{second['id']}")).to_have_attribute(
                 "aria-selected", "true", timeout=60000)
+            expect(calls.locator(".call-center")).to_contain_text(second["address_primary"])
+            calls.get_by_label("Close call graph").click()
             expect(search).to_have_value("")
             expect(page.locator(".cfg-node").first).to_be_visible()
             assert proof.read_text() == first["address_primary"]

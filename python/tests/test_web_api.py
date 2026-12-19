@@ -156,3 +156,48 @@ def test_cancelled_graph_response(disconnect):
     handler = Handler()
     handler._send_json({"pairs": []})
     assert handler.close_connection
+
+
+@pytest.mark.requires_extension
+def test_review_and_runtime_are_separate(request_web):
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "insider"
+    pair = {side: request_web("/upload", (fixture / f"insider_{compiler}.BinExport").read_bytes())[1]["id"]
+            for side, compiler in (("primary", "gcc"), ("secondary", "lcc"))}
+    assert request_web("/api/stats", pair)[0] == 404
+    result = request_web("/api/compare", pair)[1]
+    code, stats = request_web("/api/stats", pair)
+    assert code == 200
+    functions = [s for s in stats["steps"] if s["level"] == "function"]
+    assert sum(s["matches"] for s in functions) == len(result["matches"])
+    assert any(s["level"] == "block" for s in stats["steps"])
+    assert any(s["calls"] and s["time"] > 0 for s in functions)
+    assert any(s["downstream"] for s in stats["steps"])
+    assert request_web("/api/stats", dict(pair, config_id="../invalid"))[0] == 400
+    assert request_web("/api/stats", dict(pair, config_id="f"*64))[0] == 404
+
+    match = next(m["id"] for m in result["matches"] if m["name_secondary"] == "_xor")
+    target = dict(pair, match=match)
+    sync = dict(target, client="browser", session="3"*32)
+    graph = "/api/graph?" + urlencode(target)
+    baseline = request_web(graph)[1]
+    assert request_web("/api/review", dict(target, action="remove", revision=0))[0] == 200
+    edited = request_web("/api/compare", pair)[1]
+    assert edited["reviewed"] and len(edited["matches"]) == len(result["matches"])-1
+    assert edited["unmatched_primary"] == result["unmatched_primary"]+1
+    assert request_web(graph)[0] == 404
+    assert request_web("/api/calls", target)[0] == 404
+    assert request_web("/api/sync", sync)[0] == 400
+    assert request_web("/api/stats", pair)[1] == stats
+    assert request_web("/api/review", dict(pair, action="undo", revision=1))[0] == 200
+    assert request_web(graph)[1] == baseline
+    assert request_web("/api/calls", target)[0] == 200
+    assert request_web("/api/sync", sync)[0] == 200
+
+
+def test_legacy_missing_timings_are_not_zero():
+    from bindiff.web_api import _runtime
+
+    old = Path(__file__).resolve().parents[2] / "fixtures/insider/insider_gcc_vs_insider_lcc.BinDiff"
+    steps = _runtime(old)["steps"]
+    assert steps and any(s["matches"] for s in steps)
+    assert all(s["time"] is None and s["calls"] is None and s["downstream"] is None for s in steps)
