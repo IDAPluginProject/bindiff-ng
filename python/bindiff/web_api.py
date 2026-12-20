@@ -16,6 +16,13 @@ def _export_id(value):
     return value
 
 
+def _ambiguities(db):
+    return {
+        key: dict(via=via, eligible_other_left=left, eligible_other_right=right)
+        for key, (via, left, right) in db.ambiguity_by_match().items()
+    }
+
+
 def _compare(service, primary, secondary, options):
     from .web_review import review_functions, reviewed_path
 
@@ -24,6 +31,7 @@ def _compare(service, primary, secondary, options):
     with BinDiffDatabase.open(str(path)) as db:
         metadata = db.metadata()
         rows = db.matches()
+        evidence = _ambiguities(db)
         left = len(review_functions(service.exports.get(primary)).keys() - {m.address_primary for m in rows})
         right = len(review_functions(service.exports.get(secondary)).keys() - {m.address_secondary for m in rows})
         matches = [
@@ -32,6 +40,7 @@ def _compare(service, primary, secondary, options):
                  name_primary=m.name_primary, name_secondary=m.name_secondary,
                  similarity=m.similarity, confidence=m.confidence,
                  flags=m.flags, algorithm=m.algorithm,
+                 **({'ambiguity': evidence[m.id]} if m.id in evidence else {}),
                  basic_blocks=m.basic_blocks, instructions=m.instructions)
             for m in rows
         ]

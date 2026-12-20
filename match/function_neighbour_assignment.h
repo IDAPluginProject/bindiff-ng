@@ -42,8 +42,6 @@ struct NeighbourEvidence {
 
 struct CallTrace {
   std::function<void(const NeighbourEvidence&)> record;
-  bool exact = false;
-  bool topology = false;
 };
 
 // Matches the functions every other step left over, by agreeing on their

@@ -266,6 +266,13 @@ if IDA_AVAILABLE:
                 if outcome == OUTCOME_REPLACES_YOURS:
                     return QtGui.QBrush(self._tints["replaces"])
                 return None
+            if role == Qt.ToolTipRole and column == "ambiguity":
+                if row.ambiguity is None:
+                    return "No neighbor assignment evidence recorded."
+                via, left, right = row.ambiguity
+                route = "No positional tie" if via == "direct" else f"Positional tie ({via})"
+                return (f"{route}\nEligible alternatives before assignment\n"
+                        f"This database: {left}\nOther binary: {right}")
             if role == Qt.ToolTipRole and column == "changed":
                 changed = describe_change_flags(row.change_flags)
                 return ", ".join(changed) if changed else "Nothing differs"

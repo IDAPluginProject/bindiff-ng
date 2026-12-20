@@ -207,6 +207,17 @@ class BinDiffDatabase:
 
     # -- reading ------------------------------------------------------------
 
+    def ambiguity_by_match(self):
+        """Return (assignment route, other primary, other secondary) by match id."""
+        from .ambiguity import ambiguity_sql
+
+        fields, join = ambiguity_sql(self._connection)
+        if not join:
+            return {}
+        rows = self._connection.execute(
+            f"SELECT f.id, {fields} FROM function f {join} WHERE ma.via IS NOT NULL")
+        return {row[0]: (row[1], row[2], row[3]) for row in rows}
+
     def matches(self, order_by_similarity: bool = True) -> List[FunctionMatch]:
         order = "ORDER BY f.similarity DESC" if order_by_similarity else "ORDER BY f.id"
         rows = self._connection.execute(f"""

@@ -101,6 +101,15 @@ the current scope, including which operations still require IDA.
 
 ## IDA workbench
 
+### Review competing matches
+
+In IDA, hover over **Ambiguity** to see the number of eligible alternatives
+on each side. In the browser, select **Eligible alternatives** to find
+contested matches or **Positional ties** to see matches forwarded from
+a shared call position. A tie can leave zero eligible alternatives.
+Confidence remains a separate score. Older results need a fresh comparison
+to populate [assignment evidence](web/AMBIGUITY.md).
+
 ### Choose matching algorithms
 
 Open **⚙ → Matching algorithms…**

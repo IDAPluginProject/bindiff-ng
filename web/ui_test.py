@@ -14,6 +14,8 @@ def exercise(page):
                     flags=4 if i == 2 else 0, similarity=.75, confidence=.9,
                     basic_blocks=1, instructions=1, algorithm="example")
                for i in range(1, 501)]
+    matches[498]["ambiguity"] = dict(via="exact+topology", eligible_other_left=3, eligible_other_right=0)
+    matches[497]["ambiguity"] = dict(via="direct", eligible_other_left=0, eligible_other_right=1)
     side = dict(blocks=[dict(address="0x1", lines=[
         dict(address="0x1", text="example", changed=True)])], edges=[])
     remote = {"match": None, "connected": True}
@@ -48,7 +50,14 @@ def exercise(page):
     expect(page.locator("#match-500")).to_have_attribute("aria-selected", "true")
     rows.press("ArrowUp")
     expect(page.locator(".detail h2")).to_contain_text("left_499")
+    expect(page.locator(".ambiguity")).to_contain_text("3 primary · 0 secondary")
+    expect(page.locator(".ambiguity")).to_contain_text("Positional tie")
+    page.get_by_label("Filter matches").select_option("contested")
+    expect(page.locator('[role="option"]')).to_have_count(2)
+    page.get_by_label("Filter matches").select_option("tie")
+    expect(page.locator('[role="option"]')).to_have_count(1)
     page.get_by_label("Filter matches").select_option("operands")
+    expect(page.locator(".ambiguity")).to_have_count(0)
     expect(page.get_by_role("option").filter(has_text="left_2")).to_have_count(1)
     page.get_by_role("button", name="Sync IDA").click()
     expect(page.get_by_role("button", name="IDA linked")).to_be_visible()

@@ -96,13 +96,11 @@ void TraceMatch(const CallTrace& trace, const FixedPoint& point,
     histogram.erase(step.name());
     return score;
   };
-  const char* via = trace.exact ? (trace.topology ? "exact+topology" : "exact")
-                                : (trace.topology ? "topology" : "direct");
   trace.record({point.GetPrimary()->GetEntryPointAddress(),
                 point.GetSecondary()->GetEntryPointAddress(),
                 parent1 ? parent1->GetEntryPointAddress() : 0,
                 parent2 ? parent2->GetEntryPointAddress() : 0,
-                via, left, right, votes,
+                point.ambiguity.via, left, right, votes,
                 InstructionRatio(point.GetPrimary(), point.GetSecondary()),
                 point.GetBasicBlockFixedPoints().size(), point.GetConfidence(),
                 rescore(MatchingStepCallSequence::EXACT),
@@ -169,9 +167,7 @@ std::vector<Component> ConnectedComponents(
       components.push_back(std::move(component));
     }
   }
-  // Assignment is independent across components, but each pair immediately
-  // runs block matching. Call references can see only previously installed
-  // fixed points. Visit components by lowest primary address, never hash order.
+  // Preserve deterministic registration and trace order across hash seeds.
   std::sort(components.begin(), components.end(),
             [](const Component& a, const Component& b) {
               return a.rows.front() < b.rows.front();
@@ -398,15 +394,21 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
   }
 
   // Count choices before assignment, including those taken by other pairs.
-  std::vector<size_t> column_degrees;
-  if (context.call_trace_) {
-    column_degrees.resize(right.size());
-    for (const auto& row : agreements) {
-      for (const auto& edge : row.second) ++column_degrees[edge.first];
-    }
+  std::vector<int> column_degrees(right.size());
+  for (const auto& row : agreements) {
+    for (const auto& edge : row.second) ++column_degrees[edge.first];
   }
 
-  bool fixed_points_discovered = false;
+  const char* via = context.exact_tie_
+                        ? (context.topology_tie_ ? "exact+topology" : "exact")
+                        : (context.topology_tie_ ? "topology" : "direct");
+  struct Pending {
+    FixedPoint* point;
+    int votes;
+  };
+  std::vector<Pending> pending;
+  // Register all components before block matching so a caller sees its
+  // callee even when the callee is in a later component.
   for (const Component& component :
        ConnectedComponents(static_cast<int>(left.size()),
                            static_cast<int>(right.size()), agreements)) {
@@ -479,19 +481,23 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
         continue;
       }
       FixedPoint& fixed_point = const_cast<FixedPoint&>(*fixed_point_it);
-      FindFixedPointsBasicBlock(&fixed_point, &context, default_steps);
-      UpdateFixedPointConfidence(fixed_point);
-      if (context.call_trace_) {
-        // Weight is the integer vote count plus at most half a vote.
-        TraceMatch(*context.call_trace_, fixed_point, primary_parent,
-                   secondary_parent, left.size(), right.size(),
-                   static_cast<int>(agreements.at(row).at(column)),
-                   column_degrees[column] - 1, agreements.at(row).size() - 1);
-      }
-      fixed_points_discovered = true;
+      fixed_point.ambiguity = {via, column_degrees[column] - 1,
+                               static_cast<int>(agreements.at(row).size()) - 1};
+      // The ratio contributes at most half a vote.
+      pending.push_back({&fixed_point, static_cast<int>(agreements.at(row).at(column))});
     }
   }
-  return fixed_points_discovered;
+  for (const auto& [point, votes] : pending) {
+    FindFixedPointsBasicBlock(point, &context, default_steps);
+    UpdateFixedPointConfidence(*point);
+    if (context.call_trace_) {
+      TraceMatch(*context.call_trace_, *point, primary_parent, secondary_parent,
+                 left.size(), right.size(), votes,
+                 point->ambiguity.eligible_other_left,
+                 point->ambiguity.eligible_other_right);
+    }
+  }
+  return !pending.empty();
 }
 
 }  // namespace security::bindiff

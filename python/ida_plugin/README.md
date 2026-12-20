@@ -151,6 +151,14 @@ filter-plus-column sets rather than one table with switches:
   the lens that shows the Outcome column and the port footer.
 - **All** -- everything; the search field does the narrowing.
 
+The **Ambiguity** column in **Needs a look** and **All** reports neighbor
+assignment evidence separately from confidence. **Position tie · 11 / 0**
+means a shared call position led to assignment. Eleven other functions in
+this database were eligible for the selected function in the other binary.
+The selected function here had no other eligible partner. **Direct** means
+there was no positional tie. Hover for details or sort by the total number
+of alternatives. A dash means no evidence was recorded for this pair.
+
 ## Search
 
 Free text matches a name or an address. A token of the form `key:value`

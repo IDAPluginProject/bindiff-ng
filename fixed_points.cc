@@ -128,6 +128,7 @@ void FixedPoint::SetFlag(ChangeType flag) { flags_ |= flag; }
 void FixedPoint::Create(FlowGraph* primary, FlowGraph* secondary) {
   primary_ = primary;
   secondary_ = secondary;
+  ambiguity = {};
   matching_step_ = FindString("");
 }
 

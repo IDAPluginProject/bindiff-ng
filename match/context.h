@@ -72,6 +72,8 @@ class MatchingContext {
 
   // Optional, borrowed for the duration of one comparison.
   CallTrace* absl_nullable call_trace_ = nullptr;
+  bool exact_tie_ = false;
+  bool topology_tie_ = false;
   MatchingTimer<> timer_;
   CallGraph& primary_call_graph_;
   CallGraph& secondary_call_graph_;

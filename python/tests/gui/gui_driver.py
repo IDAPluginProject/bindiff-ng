@@ -211,9 +211,9 @@ def run_checks() -> None:
     check("compare again is offered over an open result",
           strip._again.isEnabled() and not strip._again.isHidden(),
           f"enabled={strip._again.isEnabled()} hidden={strip._again.isHidden()}")
-    check("seven columns visible",
+    check("eight columns visible",
           sum(1 for i in range(bench._table.model().columnCount())
-              if not bench._table.isColumnHidden(i)) == 7)
+              if not bench._table.isColumnHidden(i)) == 8)
 
     # The visible set belongs to the lens, so choosing columns by hand and
     # then switching lens has to put the lens's own set back.
@@ -227,7 +227,7 @@ def run_checks() -> None:
     bench.set_lens("all")
     check("the lens restores its columns",
           sum(1 for i in range(bench._table.model().columnCount())
-              if not bench._table.isColumnHidden(i)) == 7)
+              if not bench._table.isColumnHidden(i)) == 8)
     # A real mouse event on the header, not a call to the handler: the
     # handler being right says nothing about whether a click reaches it.
     # (QtTest is not shipped with IDA's PySide6.)

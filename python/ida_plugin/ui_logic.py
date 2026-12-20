@@ -138,6 +138,15 @@ class MatchRow:
     trust: str = "check"
     state: str = STATE_NONE
     comments_available: int = 0
+    ambiguity: Optional[tuple[str, int, int]] = None
+
+    @property
+    def ambiguity_text(self) -> str:
+        if self.ambiguity is None:
+            return "—"
+        via, left, right = self.ambiguity
+        route = "Direct" if via == "direct" else "Position tie"
+        return f"{route} · {left} / {right}"
 
     @property
     def found_by(self) -> str:
@@ -175,7 +184,7 @@ class MatchRow:
 
 
 COLUMNS: Sequence[tuple[str, str]] = (
-    # The seven defaults, in table order. Reordering these reorders the table.
+    # The defaults, in table order. Reordering these reorders the table.
     ("trust", "Trust"),
     ("this_database", "This database"),
     ("other_binary", "Other binary"),
@@ -183,6 +192,7 @@ COLUMNS: Sequence[tuple[str, str]] = (
     ("changed", "Changed"),
     ("found_by", "Found by"),
     ("state", "State"),
+    ("ambiguity", "Ambiguity"),
     # Lens-specific and reference columns, off by default.
     ("outcome", "Outcome"),
     ("comments_available", "Comments"),
@@ -226,6 +236,13 @@ def _sort_key(column: str,
         return lambda row: (bin(row.change_flags).count("1"), row.change_flags)
     if column == "found_by":
         return lambda row: row.found_by.lower()
+    if column == "ambiguity":
+        def competition(row):
+            if row.ambiguity is None:
+                return (-1, False, 0)
+            via, left, right = row.ambiguity
+            return (left + right, via != "direct", left)
+        return competition
     if column == "state":
         return lambda row: row.state
     if column == "outcome":
@@ -452,6 +469,7 @@ def cell_values(row: MatchRow, outcome: str = "") -> tuple:
         row.change_words,
         row.found_by,
         row.state,
+        row.ambiguity_text,
         outcome,
         str(row.comments_available),
         f"{row.confidence:.2f}",
@@ -557,6 +575,7 @@ def rows_from_database(database, primary_details=None,
     secondary_details = secondary_details or {}
     comment_counts = comment_counts or {}
     by_hand = set(by_hand)
+    evidence = getattr(database, "ambiguity_by_match", dict)()
 
     def totals(details, address):
         detail = details.get(address)
@@ -567,6 +586,7 @@ def rows_from_database(database, primary_details=None,
     return [
         MatchRow(
             match_id=match.id,
+            ambiguity=evidence.get(match.id) if match.id not in by_hand else None,
             similarity=match.similarity,
             confidence=match.confidence,
             change_flags=match.flags,
@@ -830,14 +850,14 @@ def build_flow_graph_diff(blocks, edges,
 # -- column visibility -----------------------------------------------------
 
 # Twenty-six columns is far more than fits on a screen, and the C++ chooser
-# showed all of them too. These seven are the spec's defaults, in table order:
+# showed all of them too. These are the defaults, in table order:
 # what to trust, which two functions, how alike, what changed, which step said
 # so, and what has been done about it. Everything else -- the split address and
 # name columns, the per-side counts, the raw algorithm name -- is a reference
 # figure, still there through the Columns menu but off by default.
 DEFAULT_VISIBLE_COLUMNS: Sequence[str] = (
     "trust", "this_database", "other_binary", "similarity", "changed",
-    "found_by", "state",
+    "found_by", "state", "ambiguity",
 )
 
 

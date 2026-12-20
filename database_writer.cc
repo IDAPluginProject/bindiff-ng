@@ -247,6 +247,7 @@ absl::Status DatabaseWriter::PrepareDatabase() {
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS basicblock"));
   ABSL_RETURN_IF_ERROR(
       database_.Execute("DROP TABLE IF EXISTS basicblockalgorithm"));
+  ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS match_ambiguity"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS function"));
   ABSL_RETURN_IF_ERROR(
       database_.Execute("DROP TABLE IF EXISTS functionalgorithm"));
@@ -527,6 +528,19 @@ absl::Status DatabaseWriter::WriteMatches(const FixedPoints& fixed_points) {
           "INSERT INTO instruction VALUES ("
           ":basicBlockId,:primaryInstruction,:secondaryInstruction"
           ")"));
+  ABSL_RETURN_IF_ERROR(database_.Execute(
+      "CREATE TABLE IF NOT EXISTS match_ambiguity ("
+      "address1 INTEGER, address2 INTEGER, via TEXT, "
+      "eligible_other_left INTEGER, eligible_other_right INTEGER, "
+      "PRIMARY KEY(address1,address2))"));
+  ABSL_RETURN_IF_ERROR(database_.Execute(
+      "CREATE TRIGGER IF NOT EXISTS clear_match_ambiguity AFTER DELETE ON function "
+      "BEGIN DELETE FROM match_ambiguity WHERE address1=OLD.address1 "
+      "AND address2=OLD.address2; END"));
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement ambiguity_statement,
+      database_.Statement("INSERT INTO match_ambiguity VALUES "
+                          "(:primary,:secondary,:via,:lhs,:rhs)"));
   for (auto i = fixed_points.cbegin(); i != fixed_points.cend();
        ++i, ++function_id) {
     int basic_block_count = 0;
@@ -562,6 +576,16 @@ absl::Status DatabaseWriter::WriteMatches(const FixedPoints& fixed_points) {
                              .BindInt(instruction_count)
                              .Execute());
     function_match_statement.Reset();
+    if (i->ambiguity.via) {
+      ABSL_RETURN_IF_ERROR(ambiguity_statement
+                               .BindInt64(primary.GetEntryPointAddress())
+                               .BindInt64(secondary.GetEntryPointAddress())
+                               .BindText(i->ambiguity.via)
+                               .BindInt(i->ambiguity.eligible_other_left)
+                               .BindInt(i->ambiguity.eligible_other_right)
+                               .Execute());
+      ambiguity_statement.Reset();
+    }
 
     for (auto j = i->GetBasicBlockFixedPoints().cbegin(),
               jend = i->GetBasicBlockFixedPoints().cend();

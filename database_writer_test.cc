@@ -190,6 +190,35 @@ TEST_F(BinDiffTest, WritesRuntimeForBothMatchingLevels) {
   EXPECT_EQ(levels, 2);
 }
 
+TEST_F(DatabaseWriterTest, AmbiguityBelongsToTheOriginalPair) {
+  ASSERT_FALSE(fixed_points_.empty());
+  auto node = fixed_points_.extract(fixed_points_.begin());
+  node.value().SetMatchingStep("function: call graph neighbour assignment");
+  node.value().ambiguity = {"topology", 3, 1};
+  fixed_points_.insert(std::move(node));
+  const auto path = GetTestTempPath("match_ambiguity.sqlite");
+  ABSL_ASSERT_OK_AND_ASSIGN(auto writer, DatabaseWriter::Create(path));
+  ASSERT_THAT(writer->Write(primary_->call_graph, secondary_->call_graph,
+                            primary_->flow_graphs, secondary_->flow_graphs,
+                            fixed_points_),
+              IsOk());
+  ABSL_ASSERT_OK_AND_ASSIGN(auto database, SqliteDatabase::Connect(path));
+  ABSL_ASSERT_OK_AND_ASSIGN(auto stmt, database.Statement(
+      "SELECT COUNT(*) FROM match_ambiguity JOIN function USING(address1,address2) "
+      "WHERE via='topology' AND eligible_other_left=3 AND eligible_other_right=1"));
+  ASSERT_THAT(stmt.Execute(), IsOk());
+  int count = 0;
+  stmt.Into(&count);
+  EXPECT_EQ(count, 1);
+  stmt.Reset();
+  ASSERT_THAT(database.Execute("DELETE FROM function"), IsOk());
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      stmt, database.Statement("SELECT COUNT(*) FROM match_ambiguity"));
+  ASSERT_THAT(stmt.Execute(), IsOk());
+  stmt.Into(&count);
+  EXPECT_EQ(count, 0);
+}
+
 TEST_F(DatabaseWriterTest, SimpleDatabaseCreation) {
   const std::string db_path = GetTestTempPath("test_database_writer_1.sqlite");
   ABSL_ASSERT_OK_AND_ASSIGN(

@@ -79,7 +79,7 @@ def _preview(service, body, db):
 def _snapshot(sql, match):
     # Both additions and removals include child rows. A confirmation
     # changes two fields and can be undone without touching these tables.
-    return json.dumps([
+    snapshot = [
         [list(row) for row in sql.execute(query, (match,))]
         for query in (
             "SELECT * FROM function WHERE id=?",
@@ -87,7 +87,14 @@ def _snapshot(sql, match):
             "SELECT * FROM instruction WHERE basicblockid IN "
             "(SELECT id FROM basicblock WHERE functionid=?)",
         )
-    ])
+    ]
+    # A confirmed assignment still owns its original evidence. Restore it
+    # on undo so a subsequent undo of confirmation can make it visible.
+    if sql.execute("PRAGMA table_info(match_ambiguity)").fetchone():
+        snapshot.append([list(row) for row in sql.execute(
+            "SELECT ma.* FROM match_ambiguity ma JOIN function f "
+            "ON f.address1=ma.address1 AND f.address2=ma.address2 WHERE f.id=?", (match,))])
+    return json.dumps(snapshot)
 
 
 def _replay(db, action, match, data, undo):
@@ -99,7 +106,8 @@ def _replay(db, action, match, data, undo):
         else:
             db.confirm_matches([match])
     elif (action == "remove") == undo:
-        for table, rows in zip(("function", "basicblock", "instruction"), json.loads(data)):
+        tables = ("function", "basicblock", "instruction", "match_ambiguity")
+        for table, rows in zip(tables, json.loads(data)):
             if rows:
                 fields = ",".join("?" * len(rows[0]))
                 sql.executemany(f"INSERT INTO {table} VALUES ({fields})", rows)

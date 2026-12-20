@@ -21,9 +21,14 @@ export interface Match {
   confidence: number
   flags: number
   algorithm: string
+  ambiguity?: {via: string; eligible_other_left: number; eligible_other_right: number}
   basic_blocks: number
   instructions: number
 }
+function contested({ambiguity: a}: Match) {
+  return a && (a.eligible_other_left > 0 || a.eligible_other_right > 0)
+}
+
 export interface Pair { options?: Options|null; primary: string; secondary: string; names: [string, string] }
 export interface Result extends Pair {
   reviewed?: boolean
@@ -186,6 +191,12 @@ function Detail({result, match:m}: {result:Result; match:Match}) {
       <h2>{m.name_primary || m.address_primary} <ArrowRight size={15}/> {m.name_secondary || m.address_secondary}</h2>
       <div className="metrics"><span>Similarity <b>{percent(m.similarity)}</b></span><span>Confidence <b>{percent(m.confidence)}</b></span>
         <span><b>{m.basic_blocks}</b> {m.basic_blocks === 1 ? 'block' : 'blocks'}</span><span><b>{m.instructions}</b> {m.instructions === 1 ? 'instruction' : 'instructions'}</span><span>{m.algorithm}</span></div>
+      {m.ambiguity && <div className="metrics ambiguity">
+        <span>{m.ambiguity.via === 'direct' ? 'Direct assignment' : 'Positional tie · ' + m.ambiguity.via}</span>
+        <span title="Other functions eligible for the opposite endpoint before assignment">
+          Eligible alternatives <b>{m.ambiguity.eligible_other_left} primary · {m.ambiguity.eligible_other_right} secondary</b>
+        </span>
+      </div>}
     </div>
     <div className="drawing">{graph ? <Graph data={graph}/> : error ? <p role="alert">{error}</p> : <div className="center"><LoaderCircle className="spin"/>Loading graph</div>}</div>
   </section>
@@ -205,6 +216,8 @@ function Results({result:r,update}: {result:Result;update:(result:Result)=>void}
     const terms = query.trim().toLowerCase().split(/\s+/)
     return r.matches.filter(m=>{
       if(filter==='changed' && !m.flags || filter==='perfect' && m.similarity!==1 ||
+         filter==='contested' && !contested(m) ||
+         filter==='tie' && (!m.ambiguity || m.ambiguity.via==='direct') ||
          filter==='operands' && !(m.flags & 4)) return false
       if(!terms[0]) return true
       const line = [m.name_primary,m.name_secondary,m.address_primary,m.address_secondary,m.algorithm].join(' ').toLowerCase()
@@ -280,6 +293,7 @@ function Results({result:r,update}: {result:Result;update:(result:Result)=>void}
           </div>
           <label className="filter"><SlidersHorizontal size={14}/><select value={filter} aria-label="Filter matches" onChange={e=>{reset();setFilter(e.target.value)}}>
             <option value="all">All matches</option><option value="changed">Changed functions</option><option value="operands">Operand changes</option><option value="perfect">100% similarity</option>
+            <option value="contested">Eligible alternatives</option><option value="tie">Positional ties</option>
           </select><small>Similarity</small></label>
         </div>
         <div role="listbox" aria-label="Function matches" ref={list} tabIndex={0} className="rows"

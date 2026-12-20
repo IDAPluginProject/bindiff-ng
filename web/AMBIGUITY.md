@@ -1,5 +1,23 @@
 # Reviewing positional ties
 
+New comparisons store neighbor assignment evidence in the optional
+`match_ambiguity` table. No tracing flag is required for the UIs.
+In IDA the **Ambiguity** column shows the route and eligible alternatives
+on the primary and secondary sides. In the browser, open a matched
+function for the counts or filter by **Positional ties** or **Eligible
+alternatives**. Missing evidence is unknown. Manual reassignment hides
+the previous evidence. Undoing a removal restores the original record.
+
+### Two-phase assignment
+
+Within one neighbor assignment, the engine registers every chosen pair
+across all connected components. It then matches blocks and computes
+confidence for those pairs. A caller can now use a callee selected in
+the same assignment even when the callee has a higher address. A callee
+discovered in a later assignment still cannot influence the earlier pass.
+
+### Optional CSV audit
+
 A high score can coexist with many competing functions. To inspect the
 candidate groups for neighbor assignments, run one comparison with the
 trace enabled. Use fresh paths for both CSV files and an empty output directory.
@@ -100,10 +118,9 @@ the instruction counts, flags and votes used to compute confidence.
 
 The function assignment solver sorted the rows and columns inside each
 connected component. It visited components in hash table order. The
-fix visits components by lowest primary address. This gives a repeatable
-order. Higher-address callees can still be unavailable to an earlier
-caller. A separate experiment could register every function pair in
-the assignment before computing any block matches.
+first fix visited components by lowest primary address, making the order
+repeatable. Higher-address callees could still be unavailable to an earlier
+caller. Two-phase assignment addresses that remaining dependency.
 
 The regression with two independent components failed 9 of 20 runs
 before the change and passed 100 of 100 afterward. The original wheel
@@ -116,7 +133,7 @@ PYTHONPATH=python python tools/scripts/compare_assignment_order.py \
   first.BinDiff second.BinDiff second.csv primary.BinExport secondary.BinExport > changes.csv
 ```
 
-### Controlled reversal and fixture rerun
+### One-phase baseline and controlled reversal
 
 In a separate experimental build, changing only the component comparator
 from ascending to descending reproduced both historical metadata tuples
@@ -145,3 +162,38 @@ Times in seconds are single runs under concurrent load, excluding export.
 
 One amd64 body exceeded the existing instruction limit and was discarded
 in both runs. The ARM64 comparison reused the partial version 23 export.
+
+### Two-phase fixture rerun
+
+No function partners changed relative to the one-phase baseline.
+The last three columns show the count of changed function records
+and net changes in matched blocks and instructions. Times are single
+runs in seconds under concurrent load and exclude export.
+
+| Fixture | Pairs | CLI | Python | Changed | Blocks | Instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| insider | 105 | 0.040 | 0.098 | 0 | 0 | 0 |
+| libssl | 737 | 0.213 | 0.416 | 0 | 0 | 0 |
+| minievil | 96 | 0.041 | 0.124 | 0 | 0 | 0 |
+| mydoom | 245 | 0.049 | 0.114 | 0 | 0 | 0 |
+| Synthetic scale | 105,001 | 2.967 | 13.608 | 0 | 0 | 0 |
+| Homebrew libclang | 41,334 | 165.117 | 119.263 | 2 | 0 | +5 |
+| Debian amd64 | 39,246 | 193.057 | 220.889 | 58 | +70 | +130 |
+| Debian arm64, partial | 37,857 | 399.916 | 381.033 | 42 | +419 | +817 |
+
+The CLI with tracing and Python without tracing agreed on every column
+of 224,621 function, 3,266,670 block and 14,181,035 instruction rows
+and on the 18,714 stored ambiguity records. The amd64 fixture still
+excludes one oversized body. The arm64 export is still partial.
+
+Treat increased block coverage cautiously. Of the changed amd64 pairs,
+22 agreed with the independent reference, 21 conflicted and 15 were
+unlabeled. Of the changed arm64 pairs, 21 agreed, 17 conflicted and
+four were unlabeled. Confidence rose for 25 of the 38 conflicting
+pairs. The reference labels function identity only. It cannot establish
+which individual blocks are correct.
+
+Reversing the component comparator in a separate two-phase build changed
+zero function, block, instruction or ambiguity rows on both Debian pairs.
+The equivalent one-phase control changed 21 amd64 and 16 arm64 function
+records. This checks the component-order dependency on these inputs.

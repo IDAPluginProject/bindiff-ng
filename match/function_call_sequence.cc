@@ -39,18 +39,13 @@ bool MatchingStepCallSequence::FindFixedPoints(
                                     flow_graphs_map_2, accuracy_);
   // Only ambiguous groups recurse into a later step. Scope the evidence
   // to that recursion so a later independent assignment stays independent.
-  auto* trace = context.call_trace_;
-  const bool exact = trace && trace->exact;
-  const bool topology = trace && trace->topology;
-  if (trace) {
-    trace->exact |= accuracy_ == EXACT;
-    trace->topology |= accuracy_ == TOPOLOGY;
-  }
+  const bool exact = context.exact_tie_;
+  const bool topology = context.topology_tie_;
+  context.exact_tie_ |= accuracy_ == EXACT;
+  context.topology_tie_ |= accuracy_ == TOPOLOGY;
   absl::Cleanup restore([&] {
-    if (trace) {
-      trace->exact = exact;
-      trace->topology = topology;
-    }
+    context.exact_tie_ = exact;
+    context.topology_tie_ = topology;
   });
   return ::security::bindiff::FindFixedPoints(
       primary_parent, secondary_parent, flow_graphs_map_1, flow_graphs_map_2,

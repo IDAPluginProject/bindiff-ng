@@ -233,3 +233,30 @@ def test_browser_reads_each_export_once_and_skips_legacy_payload(request_web, mo
         assert len(remaining["primary"]) == result["unmatched_primary"]
         assert len(remaining["secondary"]) == result["unmatched_secondary"]
     assert len(reads) == len(set(reads)) == 2
+
+
+def test_match_ambiguity_is_optional_and_pair_specific():
+    import sqlite3
+    from bindiff.database import BinDiffDatabase
+    from bindiff.web_api import _ambiguities
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE function(id, address1, address2, algorithm);
+        CREATE TABLE functionalgorithm(id,name);
+        INSERT INTO functionalgorithm VALUES(1,'function: call graph neighbour assignment');
+        INSERT INTO function VALUES (1,-1,20,1),(2,11,21,1),(3,12,22,1);
+    """)
+    database = BinDiffDatabase(db, ":memory:", False)
+    assert _ambiguities(database) == {}
+    db.executescript("""
+        CREATE TABLE match_ambiguity(address1,address2,via,eligible_other_left,eligible_other_right);
+        INSERT INTO match_ambiguity VALUES (-1,20,'exact+topology',3,0),
+            (11,21,'direct',0,0),(12,23,'exact',1,1);
+    """)
+    assert _ambiguities(database) == {
+        1: dict(via='exact+topology', eligible_other_left=3, eligible_other_right=0),
+        2: dict(via='direct', eligible_other_left=0, eligible_other_right=0),
+    }
+    db.close()

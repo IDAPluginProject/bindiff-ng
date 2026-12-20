@@ -74,6 +74,12 @@ class FixedPoint {
                                       const std::string& step_name);
   BasicBlockFixedPoints& GetBasicBlockFixedPoints();
   const BasicBlockFixedPoints& GetBasicBlockFixedPoints() const;
+  struct Ambiguity {
+    const char* via = nullptr;  // String literal, null for other algorithms.
+    int eligible_other_left = 0;
+    int eligible_other_right = 0;
+  };
+  Ambiguity ambiguity;
   void SetConfidence(double confidence);
   double GetConfidence() const;
   void SetSimilarity(double similarity);

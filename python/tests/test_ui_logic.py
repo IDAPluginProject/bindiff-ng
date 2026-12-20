@@ -358,7 +358,7 @@ class TestColumnVisibility:
         assert not visibility.is_visible("name_primary")
         assert not visibility.is_visible("basic_blocks_primary")
         assert not visibility.is_visible("comments_ported")
-        assert len(visibility.visible_columns()) == 7
+        assert len(visibility.visible_columns()) == 8
 
     def test_toggle_round_trips(self):
         from ida_plugin.ui_logic import ColumnVisibility
@@ -806,9 +806,9 @@ class TestChangeWords:
 
 
 class TestDerivedColumns:
-    def test_the_seven_defaults_lead_the_table(self):
+    def test_the_eight_defaults_lead_the_table(self):
         from ida_plugin.ui_logic import COLUMNS, DEFAULT_VISIBLE_COLUMNS
-        assert tuple(name for name, _ in COLUMNS[:7]) == DEFAULT_VISIBLE_COLUMNS
+        assert tuple(name for name, _ in COLUMNS[:8]) == DEFAULT_VISIBLE_COLUMNS
 
     def test_column_index_finds_by_name(self):
         from ida_plugin.ui_logic import COLUMNS, column_index
@@ -906,3 +906,43 @@ class TestRowsFromDatabaseDerivations:
         rows = rows_from_database(_FakeDatabase([_FakeMatch(1), _FakeMatch(2)]),
                                   comment_counts={0x2000: 3})
         assert [r.comments_available for r in rows] == [3, 0]
+
+
+def test_assignment_evidence_is_independent_of_confidence():
+    import sqlite3
+    from bindiff.database import BinDiffDatabase
+    from ida_plugin.ui_logic import cell_values, column_index
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+        CREATE TABLE function(id, address1, address2, name1, name2, similarity,
+            confidence, flags, algorithm, commentsported, basicblocks, edges, instructions);
+        INSERT INTO function VALUES (1,-1,20,'a','b',.95,.99,0,42,0,1,0,2);
+        CREATE TABLE functionalgorithm(id, name);
+        INSERT INTO functionalgorithm VALUES
+            (42,'function: call graph neighbour assignment'), (43,'function: manual');
+    """)
+    db = BinDiffDatabase(con, ":memory:", False)
+    db._names = "f.name1, f.name2"
+
+    def row():
+        return rows_from_database(db)[0]
+
+    assert row().ambiguity is None
+    con.executescript("""
+        CREATE TABLE match_ambiguity(address1, address2, via, eligible_other_left,
+                                     eligible_other_right);
+        INSERT INTO match_ambiguity VALUES (-1,20,'exact+topology',11,0);
+    """)
+    tied = row()
+    assert tied.confidence == .99
+    assert cell_values(tied)[column_index("ambiguity")] == "Position tie · 11 / 0"
+    con.execute("UPDATE function SET algorithm=43")
+    assert row().ambiguity is None
+    db.rollback()
+    assert row().ambiguity == tied.ambiguity
+    direct = make_row(ambiguity=("direct", 0, 2))
+    assert direct.ambiguity_text == "Direct · 0 / 2"
+    assert sort_rows([direct, tied], "ambiguity", descending=True) == [tied, direct]
+    db.close()

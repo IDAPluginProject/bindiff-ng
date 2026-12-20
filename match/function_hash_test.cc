@@ -173,13 +173,14 @@ TEST_F(FunctionHashTest, CallerBodyEnablesDownstreamNeighbourMatch) {
   EXPECT_NEAR(row.confidence, 1.0 / (1.0 + std::exp(-1.0)), 1e-7);
   EXPECT_NEAR(row.as_exact, 1.0 / (1.0 + std::exp(3.5)), 1e-7);
   EXPECT_NEAR(row.as_topology, 1.0 / (1.0 + std::exp(4.0)), 1e-7);
-  EXPECT_FALSE(trace.topology);
+  EXPECT_FALSE(context.topology_tie_);
+  EXPECT_STREQ(match->ambiguity.via, "topology");
   for (auto* binary : {left.get(), right.get()}) {
     for (auto* graph : binary->flow_graphs) graph->ResetMatches();
   }
 }
 
-TEST_F(FunctionHashTest, IndependentComponentsMatchCalleeBeforeHigherCaller) {
+TEST_F(FunctionHashTest, IndependentComponentsResolveLaterCallee) {
   // Each candidate has three distinct matched callers. The components
   // are independent for assignment but the caller needs the callee's
   // fixed point when matching its block by call reference.
@@ -191,8 +192,8 @@ TEST_F(FunctionHashTest, IndependentComponentsMatchCalleeBeforeHigherCaller) {
                        MakeFunction(base + 0x300, "d", 4, "caller"),
                        MakeFunction(base + 0x400, "e", 5, "caller"),
                        MakeFunction(base + 0x500, "f", 6, "caller"),
-                       MakeFunction(base + 0x600, "callee", 7),
-                       MakeFunction(base + 0x700, "caller", 8, "callee")})
+                       MakeFunction(base + 0x600, "caller", 8, "callee"),
+                       MakeFunction(base + 0x700, "callee", 7)})
         .Build(cache_);
   };
   auto left = binary(0x1000);
@@ -211,8 +212,12 @@ TEST_F(FunctionHashTest, IndependentComponentsMatchCalleeBeforeHigherCaller) {
   ASSERT_TRUE(step.FindFixedPoints(nullptr, nullptr, left->flow_graphs,
                                    right->flow_graphs, context, steps, {&refs}));
   ASSERT_EQ(points.size(), 8);
-  EXPECT_EQ(context.FixedPointByPrimary(0x1700)->GetBasicBlockFixedPoints().size(),
-            1);
+  const auto* caller = context.FixedPointByPrimary(0x1600);
+  ASSERT_NE(caller, nullptr);
+  EXPECT_EQ(caller->GetBasicBlockFixedPoints().size(), 1);
+  EXPECT_STREQ(caller->ambiguity.via, "direct");
+  EXPECT_EQ(caller->ambiguity.eligible_other_left, 0);
+  EXPECT_EQ(caller->ambiguity.eligible_other_right, 0);
   for (auto* input : {left.get(), right.get()}) {
     for (auto* graph : input->flow_graphs) graph->ResetMatches();
   }

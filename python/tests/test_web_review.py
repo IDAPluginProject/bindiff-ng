@@ -342,3 +342,34 @@ def test_workbench_reuses_comparison_for_first_edit(tmp_path, pair):
             assert _sessions.current is session
     finally:
         _sessions.close()
+
+
+def test_undo_removal_restores_hidden_ambiguity():
+    import sqlite3
+    from types import SimpleNamespace
+    from bindiff.web_review import _snapshot, _replay
+    from bindiff.database import BinDiffDatabase
+    from bindiff.web_api import _ambiguities
+
+    sql = sqlite3.connect(":memory:")
+    sql.executescript("""
+        CREATE TABLE function(id,address1,address2,algorithm);
+        CREATE TABLE basicblock(id,functionid);
+        CREATE TABLE instruction(basicblockid);
+        CREATE TABLE functionalgorithm(id,name);
+        INSERT INTO functionalgorithm VALUES (1,'function: call graph neighbour assignment'),
+            (2,'function: manual');
+        INSERT INTO function VALUES (1,10,20,2);
+        CREATE TABLE match_ambiguity(address1,address2,via,eligible_other_left,eligible_other_right);
+        INSERT INTO match_ambiguity VALUES (10,20,'exact',1,0);
+        CREATE TRIGGER clear_match_ambiguity AFTER DELETE ON function
+            BEGIN DELETE FROM match_ambiguity WHERE address1=OLD.address1 AND address2=OLD.address2; END;
+    """)
+    snapshot = _snapshot(sql, 1)
+    sql.execute("DELETE FROM function")
+    _replay(SimpleNamespace(_connection=sql), "remove", 1, snapshot, True)
+    database = BinDiffDatabase(sql, ":memory:", False)
+    assert _ambiguities(database) == {}
+    sql.execute("UPDATE function SET algorithm=1")
+    assert _ambiguities(database)[1]["eligible_other_left"] == 1
+    sql.close()
