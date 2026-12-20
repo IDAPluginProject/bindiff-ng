@@ -59,6 +59,24 @@ Uploaded exports and cached comparisons persist under
 `~/.cache/bindiff-server` across restarts. Use `--cache-dir DIR` to isolate
 a project and remove that directory after stopping the server to clear it.
 
+### Try the Insider comparison
+
+Choose [the GCC export](fixtures/insider/insider_gcc.BinExport) as A and
+[the LCC export](fixtures/insider/insider_lcc.BinExport) as B. Click
+**Compare**, then search for `_simplify_path`. In 8.6.0 the comparison
+returns 105 matches. The selected pair is `sub_401384` ↔ `_simplify_path`.
+
+[![Side-by-side control flow with changed operands in amber and an unpaired jump at 0x401398 in red](docs/images/insider-graphs.png)](docs/images/insider-graphs.png)
+
+Expand **Match inspector**. Call reference matching paired the functions.
+Six algorithms paired 55 blocks inside them. The top-down edge MD index
+step accounted for 46. The 86% confidence score is a weighted heuristic,
+not the fraction of blocks matched.
+
+[![Expanded Match inspector showing the block counts by algorithm above the graph](docs/images/insider-inspector.png)](docs/images/insider-inspector.png)
+
+### Explore the comparison
+
 - **Workspaces** groups labeled exports by project. Add a version for each
   build, choose primary and secondary, then click **Compare versions**.
   Removing a version drops its workspace entry and keeps the cached file.
