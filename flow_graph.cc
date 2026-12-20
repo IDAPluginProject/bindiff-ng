@@ -2623,14 +2623,14 @@ std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
 }
 
 uint64_t FlowGraph::GetHashWithInlinedCallees() const {
+  // Review retains the score input after releasing the source bytes.
+  if (inlined_hash_valid_) return inlined_hash_;
   if (!position_independent_ || raw_bytes_.empty() ||
       raw_bytes_.size() % 4 != 0) {
     return byte_hash_;
   }
-  if (!inlined_hash_valid_) {
-    inlined_hash_ = GetStableHash(GetInlinedBytes());
-    inlined_hash_valid_ = true;
-  }
+  inlined_hash_ = GetStableHash(GetInlinedBytes());
+  inlined_hash_valid_ = true;
   return inlined_hash_;
 }
 

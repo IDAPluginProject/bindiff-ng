@@ -1248,6 +1248,27 @@ TEST(PositionIndependentGraphTest, OnlyRegularResultDatabaseWritesLoadSites) {
   std::remove(visual->filename().c_str());
 }
 
+TEST(PositionIndependentGraphTest, ReviewKeepsScoreAfterReleasingRawCode) {
+  // Put the callee first. Discarding each function as soon as its own
+  // hash is ready would lose its bytes before the caller expands them.
+  LoadedBinary outlined({{0x1000, {kAdrpX8, kAddX8X8, kRet}},
+                         {0x5000, {BlTo(0x5000, 0x1000), kRet}}},
+                        {}, {}, {{0x5000, 0x1000}});
+  LoadedBinary direct({{0x5000, {kAdrpX8, kAddX8X8, kRet}}});
+  const auto& caller = outlined.at(0x5000);
+  ASSERT_NE(caller.GetHash(), direct.at(0x5000).GetHash());
+  ASSERT_FALSE(caller.GetTransferTargets().empty());
+  outlined.call_graph().PrepareForRefinement();
+  EXPECT_TRUE(caller.GetTransferTargets().empty());
+  EXPECT_TRUE(caller.GetInlinedWords().empty());
+  EXPECT_EQ(caller.GetHashWithInlinedCallees(),
+            direct.at(0x5000).GetHashWithInlinedCallees());
+  const auto targets = caller.GetCallTargets(0);
+  ASSERT_NE(targets.first, targets.second);
+  EXPECT_EQ(*targets.first, 0x1000);
+  EXPECT_EQ(outlined.mutable_at(0x1000), &outlined.at(0x1000));
+}
+
 // An outliner moves instructions into a function of their own in one build
 // and leaves them in place, or cuts them differently, in the next.
 TEST(PositionIndependentGraphTest, InliningUndoesOutlining) {

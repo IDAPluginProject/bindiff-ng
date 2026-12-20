@@ -3,6 +3,8 @@ import argparse
 import json
 from pathlib import Path
 import resource
+import os
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -14,6 +16,12 @@ from bindiff.web_download import _snapshot
 from bindiff.web_review import review_request
 
 
+def resident_mib():
+    # ps reports KiB on both macOS and Linux.
+    return round(int(subprocess.check_output(
+        ["ps", "-o", "rss=", "-p", str(os.getpid())])) / 1024)
+
+
 def run(directory, inputs):
     service = BinDiffService(directory)
     service.retain_for_review = True
@@ -22,6 +30,7 @@ def run(directory, inputs):
     start = perf_counter()
     path = service.compare_file(a, b).database
     timings = {"native_ms": round((perf_counter()-start)*1000)}
+    timings["after_diff_mib"] = resident_mib()
     usable = [{f.address for f in read_functions(str(p)) if not f.is_library} for p in inputs]
     with BinDiffDatabase.open(str(path)) as db:
         count = len(db)
@@ -42,6 +51,7 @@ def run(directory, inputs):
                                             address_secondary=hex(row.address_secondary)))
         timings[prefix + "add_ms"] = round((perf_counter()-start)*1000)
         match, revision = added["match"], added["revision"]
+    timings["after_edits_mib"] = resident_mib()
     target = directory / "reviewed.BinDiff"
     start = perf_counter()
     _snapshot(path, target)

@@ -6,6 +6,143 @@ exclude IDA analysis and export. These are local observations, not limits
 or performance guarantees. The machine also ran IDA during the controlled
 workload. Use repeated runs on an idle system for capacity planning.
 
+## Manual-review memory
+
+The control for this experiment was de3eb76, which already retained the graphs.
+The new implementation computes inlined hashes before releasing any callee's
+bytes. It drops function-matching data such as the call graph edges and keeps
+block graphs, per-block targets and vertex identity for manual edits. Reordering
+block metadata removed eight padding bytes per vertex on this 64-bit build.
+
+Each memory measurement uses a fresh macOS process. The retained size is live
+malloc bytes just before destroying a native review session minus live bytes
+after destruction. It excludes allocator slack, Python's result tables and
+Chrome. RSS also depends on page residency and compression. These are single
+runs with concurrent work on the host.
+
+| Pair | Before MiB | After MiB | Updated native diff | Correct / wrong / missed |
+| --- | ---: | ---: | ---: | --- |
+| Insider | 0.79 | 0.60 | 26 ms | 84 / 4 / 11 |
+| libssl | 5.62 | 4.25 | 170 ms | 737 / 0 / 0 |
+| minievil | 0.95 | 0.78 | 24 ms | 17 / 3 / 0 |
+| mydoom | 1.33 | 0.96 | 34 ms | 239 / 1 / 2 |
+| Generated | 197.90 | 168.62 | 3.182 s | 105,001 matches |
+| libclang | 5,255.60 | 966.26 | 98.224 s | 41,334 matches |
+
+The four labeled fixtures preserved all their address pairs. All 41,334
+libclang rows also preserved their addresses, basic block, edge and instruction
+counts, change flags, similarity and confidence. We separately reseeded each
+manual refinement with the other pairs and compared the serialized results
+for every thousandth pair by ID and the five with the most matched blocks.
+All 46 successful refinements were identical. One selection had no graph
+in either build. Chrome downloaded a reviewed Insider comparison and IDA 9.4
+reopened its manual pair with seven blocks and 15 instructions.
+
+The generated pair took
+6.817 s to the first browser graph. libclang took 111.676 s cold and 1.691 s
+warm (median of three). The first and second libclang manual additions took
+383 ms and 377 ms. Browser peak RSS was 5,666 MiB. The separate manual-review
+process peaked at 6,776 MiB versus 5,354 MiB in the control. No peak-memory
+or latency improvement is established. The trim happens after matching.
+
+## Where the 212 libclang pairs went
+
+These differences come from the earlier change in graph limits. The reference
+compares 5,000 blocks / 5,000 edges / 10,000 instructions with the new defaults.
+The control and updated runs had 41,319 and 41,334 pairs with 41,107 in common.
+Of the 212 lost pairs, both endpoints found other partners in 149 cases,
+only the primary in 17, only the secondary in 39 and neither in seven.
+Only one lost pair directly contained a formerly discarded body.
+
+| Step that accepted the old pair | Lost |
+| --- | ---: |
+| Neighbor assignment | 185 |
+| Loop count | 15 |
+| Address sequence | 6 |
+| Top-down flow graph MD index | 5 |
+| Exact call sequence | 1 |
+
+We traced successful insertions in MatchingContext::AddFixedPoint and recorded
+the candidate component, weight and parent for neighbor assignments. The
+instrumented runs reproduced both original sets of pairs. Decision 38,811
+was the first divergence. The old run chose 0x25c494 → 0x184e418. The new
+one chose 0x25c49c → 0x363b5c and then paired 0x25c494 with 0x1c120a4.
+A discarded graph has a zero structural MD index. When it gains a body it
+can leave the zero bucket, changing which other candidates are unique and
+which groups are passed to later algorithms.
+
+For the following diagnostic runs we kept the larger bodies. These temporary
+changes were confined to the named steps. None is a new production setting.
+
+- Skipping large candidates only in neighbor assignment recovered nine old
+  pairs. A neighbor vote requires a previously matched neighbor. Changes in
+  those earlier anchors affect other candidates. Of the 185 old neighbor
+  decisions, 37 used the large-component greedy fallback, 90 used smaller
+  global components and 58 occurred in parent-restricted groups.
+- Substituting zero only in the flow graph MD-index step for bodies using
+  bounded matching recovered 16, including all five old MD-index pairs. The
+  first 39,189 decisions now agreed. Address sequence then selected 0x925de8
+  → 0x1c7c870 instead of 0x1c7c960. This step ranks nonempty bodies by
+  instruction count and position. Admitting more bodies changes the ranks.
+
+- Keeping that zero substitution and excluding the newly admitted bodies
+  from address-sequence ranking recovered 22. Also skipping them as neighbor
+  candidates recovered 31. Decision 39,228 in this last experiment was
+  0x46c20 → 0x177e58, selected from a two-by-one neighbor component with
+  weight 6.5. In the control, the two endpoints went to different partners
+  via loop count. Excluding newly admitted bodies from loop-count buckets
+  alone recovered 27. With all four interventions we recovered 58. Decision
+  39,228 still differed, so loop count alone could not explain the cascade.
+- That two-by-one component had the same matched parent in both runs,
+  0x1bb2e4 → 0x15c8480. The secondary caller has 3,201 blocks, 5,107 edges
+  and 13,383 instructions. Its name matched in both builds. With the body
+  discarded it had no call levels, so the call-sequence step skipped its
+  candidates. Retaining it supplies positions. The step can now pass an
+  ambiguous group to neighbor assignment, which claims a pair before the
+  later loop matches. The native regression
+  `CallerBodyEnablesDownstreamNeighbourMatch` isolates this interaction.
+
+Suppressing call-sequence evidence from newly admitted parents alone
+restored 143 of the 212 lost pairs. Combining that intervention with the
+other four restored **all 212** and removed **all 227** additions. The set
+of 41,319 address pairs was identical to the control, although the insertion
+order differed. These counts overlap. They identify a sufficient set of
+causes for this fixture, without establishing which version is more accurate.
+
+To reproduce these controls, leave graph loading unchanged and use
+`UseBoundedMatching()` as the predicate on this default profile. Substitute
+0.0 at the map insertion in `GetUnmatchedFlowGraphsByMdIndex`, skip the
+insertion in `GetUnmatchedFlowGraphsByAddress` while preserving its sequence
+increment, skip candidates on both sides of neighbor assignment and skip
+the loop-count insertion in `GetUnmatchedFlowGraphsByLoopCount`. The fifth
+intervention returns false from `MatchingStepCallSequence::FindFixedPoints`
+when either matched parent uses bounded matching. Use
+`--experiment NAME DATABASE` once per run with the script below. Its CSV
+shows which pairs survive each intervention.
+
+### Symbol reference
+
+Neither Homebrew dylib contains a DWARF segment. The symbol check verifies
+the ordered SHA-256 hashes against both databases. It uses shared raw text
+symbols with one address per name and one name per address on both sides,
+excluding recognized generated names. This supplies 34,638 reference pairs.
+Both runs agree with 34,544. Of these, 33,677 came from name matching
+itself. Other algorithms can also depend on name-derived anchors. This
+reference cannot independently validate the matcher or show semantic
+equivalence across a rename, split or inlining change.
+
+No lost or gained pair agrees with a strict reference pair. Both sets have
+one conflict at the same primary address, 0x59c39c. Its symbol points to
+0x6e9b88. The old choice was 0x670780 and the new one was 0x6d7bcc. The
+remaining changed pairs have insufficient evidence under this rule.
+Independent evaluation would need source-level lineage or matched builds
+with debug information held out of the matcher.
+
+```sh
+python web/benchmark_retained.py A.BinExport B.BinExport
+python tools/scripts/clang_truth.py clang22.dylib clang23.dylib old.BinDiff new.BinDiff labels.csv --truth symbols.truth
+```
+
 ## Graph reuse and larger functions
 
 The follow-up used the same exports as the earlier builds below.

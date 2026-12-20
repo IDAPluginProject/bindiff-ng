@@ -124,6 +124,10 @@ class CallGraph {
   // Frees all associated data and resets to an initial (empty) state.
   void Reset();
 
+  // Destructive final handoff after writing the comparison. Only manual
+  // block refinement, scoring and classification are supported afterwards.
+  void PrepareForRefinement();
+
   // Searches all vertices to return the one with "address" using Binary Search.
   // Returns kInvalidVertex if address couldn't be found.
   // Complexity: O(log n)

@@ -66,6 +66,13 @@ struct RefinementGraphs {
   CallGraph calls1, calls2;
   ScopedCleanup cleanup{&graphs1, &graphs2, &cache};
   absl::flat_hash_map<Address, FlowGraph*> index1, index2;
+
+  void PrepareForRefinement() {
+    calls1.PrepareForRefinement();
+    calls2.PrepareForRefinement();
+    index1 = IndexByEntryPoint(graphs1);
+    index2 = IndexByEntryPoint(graphs2);
+  }
 };
 
 // Simple diff function that runs BinDiff on two files
@@ -169,8 +176,7 @@ int DiffBinaries(const std::string& primary_path,
           graph.SetFlags(*it, *flag++);
         }
       });
-      graphs->index1 = IndexByEntryPoint(flow_graphs1);
-      graphs->index2 = IndexByEntryPoint(flow_graphs2);
+      graphs->PrepareForRefinement();
       *retain = graphs;
     }
     return 0;  // Success
@@ -188,8 +194,7 @@ std::shared_ptr<RefinementGraphs> LoadRefinementGraphs(
   python::ThrowIfError(Read(secondary_path, &graphs->calls2, &graphs->graphs2,
                             nullptr, &graphs->cache),
                        "reading secondary BinExport");
-  graphs->index1 = IndexByEntryPoint(graphs->graphs1);
-  graphs->index2 = IndexByEntryPoint(graphs->graphs2);
+  graphs->PrepareForRefinement();
   return graphs;
 }
 

@@ -73,6 +73,36 @@ void CallGraph::Reset() {
   filename_ = "";
 }
 
+void CallGraph::PrepareForRefinement() {
+  // A caller can depend on any callee's bytes. Finish the whole graph
+  // before dropping any inputs to the inliner.
+  for (auto [it, end] = boost::vertices(graph_); it != end; ++it) {
+    if (auto* flow = GetFlowGraph(*it)) flow->GetHashWithInlinedCallees();
+  }
+
+  // Block call-reference matching uses per-block targets. Classification
+  // still looks those up by address, but never traverses call graph edges.
+  Graph vertices(boost::num_vertices(graph_));
+  for (auto [it, end] = boost::vertices(graph_); it != end; ++it) {
+    vertices[*it].address_ = graph_[*it].address_;
+    vertices[*it].flags_ = graph_[*it].flags_ & (VERTEX_LIBRARY | VERTEX_STUB);
+    auto* flow = vertices[*it].flow_graph_ = GetFlowGraph(*it);
+    if (!flow) continue;
+    std::string().swap(flow->raw_bytes_);
+    decltype(flow->raw_address_breaks_)().swap(flow->raw_address_breaks_);
+    decltype(flow->block_starts_)().swap(flow->block_starts_);
+    decltype(flow->transfers_)().swap(flow->transfers_);
+    decltype(flow->branch_targets_)().swap(flow->branch_targets_);
+    decltype(flow->level_for_call_)().swap(flow->level_for_call_);
+  }
+  std::swap(graph_, vertices);
+  comments_.clear();
+  runtimes_.clear();
+  page_register_effects_.reset();
+  string_reference_hashes_.reset();
+  real_names_.reset();
+}
+
 void CallGraph::Init() {
   // CSR groups edges by source. Stamp targets with the last caller so even
   // interleaved repeated calls take one pass through a high-degree vertex.

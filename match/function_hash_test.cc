@@ -28,6 +28,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_call_sequence.h"
 #include "third_party/zynamics/bindiff/match/function_neighbour_assignment.h"
 #include "third_party/zynamics/bindiff/test_util.h"
 #include "third_party/zynamics/binexport/util/types.h"
@@ -91,6 +92,56 @@ class FunctionHashTest : public ::testing::Test {
 
   Instruction::Cache cache_;
 };
+
+// A caller with two calls at the same topology level passes the tie to
+// neighbour assignment. Without recorded call positions there is no group.
+TEST_F(FunctionHashTest, CallerBodyEnablesDownstreamNeighbourMatch) {
+  BasicBlockBuilder block("entry");
+  block.AddInstructions({InstructionBuilder("call x").SetCallsFunction("x"),
+                         InstructionBuilder("call y").SetCallsFunction("y"),
+                         InstructionBuilder("ret")});
+  auto left = DiffBinaryBuilder()
+                  .AddFunctions({FunctionBuilder(0x1000, "parent")
+                                     .SetHash(1).AddBasicBlocks({block}),
+                                 MakeFunction(0x1100, "b", 2, "x"),
+                                 MakeFunction(0x1200, "x", 3, "helper"),
+                                 MakeFunction(0x1300, "helper", 4),
+                                 MakeFunction(0x1400, "y", 5)})
+                  .Build(cache_);
+  auto right = DiffBinaryBuilder()
+                   .AddFunctions({MakeFunction(0x5000, "parent", 1, "x"),
+                                  MakeFunction(0x5100, "b", 2, "x"),
+                                  MakeFunction(0x5200, "x", 3, "helper"),
+                                  MakeFunction(0x5300, "helper", 4)})
+                   .Build(cache_);
+  FixedPoints points;
+  MatchingContext context(left->call_graph, right->call_graph,
+                          left->flow_graphs, right->flow_graphs, points);
+  auto l = [&](Address a) { return left->call_graph.GetFlowGraph(a); };
+  auto r = [&](Address a) { return right->call_graph.GetFlowGraph(a); };
+  for (Address a : {0x1000, 0x1100, 0x1300}) {
+    ASSERT_TRUE(context.AddFixedPoint(l(a), r(a + 0x4000),
+                                      MatchingStep::kFunctionManualName).second);
+  }
+  MatchingStepCallSequence topology(MatchingStepCallSequence::TOPOLOGY);
+  MatchingStepCallGraphNeighbourAssignment neighbour;
+  auto attempt = [&](FlowGraph* parent) {
+    MatchingSteps steps{&topology, &neighbour};
+    FlowGraphs primary{l(0x1200), l(0x1400)}, secondary{r(0x5200)};
+    return topology.FindFixedPoints(l(0x1000), parent, primary, secondary,
+                                    context, steps, {});
+  };
+  EXPECT_FALSE(attempt(r(0x5300)));
+  ASSERT_TRUE(attempt(r(0x5000)));
+  auto* match = context.FixedPointByPrimary(0x1200);
+  ASSERT_NE(match, nullptr);
+  EXPECT_EQ(match->GetSecondary(), r(0x5200));
+  EXPECT_EQ(match->GetMatchingStep(), neighbour.name());
+  EXPECT_EQ(context.FixedPointByPrimary(0x1400), nullptr);
+  for (auto* binary : {left.get(), right.get()}) {
+    for (auto* graph : binary->flow_graphs) graph->ResetMatches();
+  }
+}
 
 TEST_F(FunctionHashTest, NeighbourVotesFollowNewMatchesInBothDirections) {
   auto make_binary = [&](Address base) {

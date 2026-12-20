@@ -53,9 +53,9 @@ class FlowGraph {
     uint32_t call_target_start_ =
         std::numeric_limits<uint32_t>::max();  // Start index of call targets in
                                                // call target vector
+    uint16_t bfs_top_down_ = 0;   // BFS level top down
+    uint16_t bfs_bottom_up_ = 0;  // BFS level bottom up
     BasicBlockFixedPoint* fixed_point_ = nullptr;  // Basic block match (if any)
-    uint16_t bfs_top_down_ = 0;                    // BFS level top down
-    uint16_t bfs_bottom_up_ = 0;                   // BFS level bottom up
   };
 
   struct EdgeInfo {
@@ -336,6 +336,7 @@ class FlowGraph {
   using AddressToLevelMap = std::vector<std::pair<Address, Level>>;
 
   friend class FlowGraphPeer;
+  friend void CallGraph::PrepareForRefinement();
 
   void Init();
   void MarkLoops();
