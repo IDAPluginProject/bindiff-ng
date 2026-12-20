@@ -28,6 +28,7 @@
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/instruction.h"
+#include "third_party/zynamics/bindiff/match/basic_block_call_refs.h"
 #include "third_party/zynamics/bindiff/match/basic_block_entry_node.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
@@ -160,6 +161,9 @@ TEST_F(FunctionHashTest, CallerBodyEnablesDownstreamNeighbourMatch) {
   EXPECT_EQ(row.via, "topology");
   EXPECT_EQ(row.left, 2);
   EXPECT_EQ(row.right, 1);
+  // The other primary shares only the parent and fails the vote gate.
+  EXPECT_EQ(row.eligible_other_left, 0);
+  EXPECT_EQ(row.eligible_other_right, 0);
   EXPECT_EQ(row.votes, 3);
   EXPECT_EQ(row.ratio, 1.0);
   EXPECT_EQ(row.blocks, 1);
@@ -172,6 +176,45 @@ TEST_F(FunctionHashTest, CallerBodyEnablesDownstreamNeighbourMatch) {
   EXPECT_FALSE(trace.topology);
   for (auto* binary : {left.get(), right.get()}) {
     for (auto* graph : binary->flow_graphs) graph->ResetMatches();
+  }
+}
+
+TEST_F(FunctionHashTest, IndependentComponentsMatchCalleeBeforeHigherCaller) {
+  // Each candidate has three distinct matched callers. The components
+  // are independent for assignment but the caller needs the callee's
+  // fixed point when matching its block by call reference.
+  auto binary = [&](Address base) {
+    return DiffBinaryBuilder()
+        .AddFunctions({MakeFunction(base, "a", 1, "callee"),
+                       MakeFunction(base + 0x100, "b", 2, "callee"),
+                       MakeFunction(base + 0x200, "c", 3, "callee"),
+                       MakeFunction(base + 0x300, "d", 4, "caller"),
+                       MakeFunction(base + 0x400, "e", 5, "caller"),
+                       MakeFunction(base + 0x500, "f", 6, "caller"),
+                       MakeFunction(base + 0x600, "callee", 7),
+                       MakeFunction(base + 0x700, "caller", 8, "callee")})
+        .Build(cache_);
+  };
+  auto left = binary(0x1000);
+  auto right = binary(0x5000);
+  FixedPoints points;
+  MatchingContext context(left->call_graph, right->call_graph, left->flow_graphs,
+                          right->flow_graphs, points);
+  for (CallGraph::Vertex i = 0; i < 6; ++i) {
+    ASSERT_TRUE(context.AddFixedPoint(left->call_graph.GetFlowGraph(i),
+                                      right->call_graph.GetFlowGraph(i),
+                                      MatchingStep::kFunctionManualName).second);
+  }
+  MatchingStepCallGraphNeighbourAssignment step;
+  MatchingSteps steps = {&step};
+  MatchingStepCallReferences refs;
+  ASSERT_TRUE(step.FindFixedPoints(nullptr, nullptr, left->flow_graphs,
+                                   right->flow_graphs, context, steps, {&refs}));
+  ASSERT_EQ(points.size(), 8);
+  EXPECT_EQ(context.FixedPointByPrimary(0x1700)->GetBasicBlockFixedPoints().size(),
+            1);
+  for (auto* input : {left.get(), right.get()}) {
+    for (auto* graph : input->flow_graphs) graph->ResetMatches();
   }
 }
 

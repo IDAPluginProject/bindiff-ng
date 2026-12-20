@@ -80,7 +80,8 @@ double InstructionRatio(FlowGraph* lhs, FlowGraph* rhs) {
 
 void TraceMatch(const CallTrace& trace, const FixedPoint& point,
                 const FlowGraph* parent1, const FlowGraph* parent2,
-                size_t left, size_t right, int votes) {
+                size_t left, size_t right, int votes,
+                size_t eligible_other_left, size_t eligible_other_right) {
   // Substitute one function vote without changing the winning algorithm,
   // matched blocks or any weights. Use the same sigmoid as the real score.
   Counts counts;
@@ -105,7 +106,8 @@ void TraceMatch(const CallTrace& trace, const FixedPoint& point,
                 InstructionRatio(point.GetPrimary(), point.GetSecondary()),
                 point.GetBasicBlockFixedPoints().size(), point.GetConfidence(),
                 rescore(MatchingStepCallSequence::EXACT),
-                rescore(MatchingStepCallSequence::TOPOLOGY)});
+                rescore(MatchingStepCallSequence::TOPOLOGY),
+                eligible_other_left, eligible_other_right});
 }
 
 struct Component {
@@ -167,6 +169,13 @@ std::vector<Component> ConnectedComponents(
       components.push_back(std::move(component));
     }
   }
+  // Assignment is independent across components, but each pair immediately
+  // runs block matching. Call references can see only previously installed
+  // fixed points. Visit components by lowest primary address, never hash order.
+  std::sort(components.begin(), components.end(),
+            [](const Component& a, const Component& b) {
+              return a.rows.front() < b.rows.front();
+            });
   return components;
 }
 
@@ -388,6 +397,15 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
     return false;
   }
 
+  // Count choices before assignment, including those taken by other pairs.
+  std::vector<size_t> column_degrees;
+  if (context.call_trace_) {
+    column_degrees.resize(right.size());
+    for (const auto& row : agreements) {
+      for (const auto& edge : row.second) ++column_degrees[edge.first];
+    }
+  }
+
   bool fixed_points_discovered = false;
   for (const Component& component :
        ConnectedComponents(static_cast<int>(left.size()),
@@ -467,7 +485,8 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
         // Weight is the integer vote count plus at most half a vote.
         TraceMatch(*context.call_trace_, fixed_point, primary_parent,
                    secondary_parent, left.size(), right.size(),
-                   static_cast<int>(agreements.at(row).at(column)));
+                   static_cast<int>(agreements.at(row).at(column)),
+                   column_degrees[column] - 1, agreements.at(row).size() - 1);
       }
       fixed_points_discovered = true;
     }

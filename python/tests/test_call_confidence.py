@@ -69,3 +69,54 @@ def test_bucket_transfer_uses_frozen_training_rates_and_scored_counts():
         "scored": 3, "flat_brier": .25, "bucket_brier": .0625}
     with pytest.raises(ValueError, match="No scored"):
         audit.evaluate_buckets({}, training)
+
+
+def test_unlabeled_ambiguity_cli_preserves_confidence(tmp_path):
+    import csv
+    import subprocess
+    import sys
+
+    database = tmp_path / "test.BinDiff"
+    trace = tmp_path / "trace.csv"
+    report = tmp_path / "report.csv"
+    db = sqlite3.connect(database)
+    db.executescript("""
+        CREATE TABLE function(address1, address2, confidence, algorithm);
+        CREATE TABLE functionalgorithm(id, name);
+        INSERT INTO functionalgorithm VALUES (1, 'function: call graph neighbour assignment');
+        INSERT INTO function VALUES (-1, 2, .95, 1), (3, 6, .95, 1);
+    """)
+    db.close()
+    header = "primary,secondary,confidence,via,left,right,blocks\n"
+    direct = "18446744073709551615,2,0.95,direct,3,2,4\n"
+    tie = "3,6,0.95,exact+topology,12,1,23\n"
+    command = [sys.executable, str(script), str(database), str(trace), "--ambiguity", str(report)]
+    trace.write_text(header + direct)
+    assert subprocess.run(command).returncode != 0
+    assert not report.exists()
+    trace.write_text(header + direct + tie)
+    subprocess.run(command, check=True)
+    with report.open(newline="") as source:
+        first, second = csv.DictReader(source)
+    assert first["primary"] == "0xffffffffffffffff"
+    assert first["confidence"] == second["confidence"] == "0.95"
+    assert first["positional_tie"] == "0"
+    assert second["positional_tie"] == "1"
+    assert second["via"] == "exact+topology"
+    assert (second["other_left"], second["other_right"]) == ("11", "0")
+    assert subprocess.run(command).returncode != 0
+    assert first["eligible_other_left"] == second["eligible_other_right"] == "unknown"
+    report.unlink()
+    header = header.rstrip() + ",eligible_other_left,eligible_other_right\n"
+    direct = direct.rstrip() + ",0,1\n"
+    tie = tie.rstrip() + ",3,0\n"
+    trace.write_text(header + direct + tie)
+    subprocess.run(command, check=True)
+    with report.open(newline="") as source:
+        first, second = csv.DictReader(source)
+    assert (first["eligible_other_left"], first["eligible_other_right"]) == ("0", "1")
+    assert (second["eligible_other_left"], second["eligible_other_right"]) == ("3", "0")
+    report.unlink()
+    trace.write_text(header + direct + tie.replace(",3,0\n", ",12,0\n"))
+    assert subprocess.run(command).returncode != 0
+    assert not report.exists()

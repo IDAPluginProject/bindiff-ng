@@ -745,14 +745,16 @@ absl::Status BinDiffMain(int argc, char* argv[]) {
             absl::StrCat("Cannot create new call trace: ", path));
       }
       std::fputs("primary,secondary,parent_primary,parent_secondary,via,left,"
-                 "right,votes,ratio,blocks,confidence,as_exact,as_topology\n",
+                 "right,votes,ratio,blocks,confidence,as_exact,as_topology,"
+                 "eligible_other_left,eligible_other_right\n",
                  csv.get());
       trace.record = [&](const NeighbourEvidence& row) {
         const auto line = absl::StrFormat(
-            "%u,%u,%u,%u,%s,%u,%u,%d,%.17g,%u,%.17g,%.17g,%.17g\n",
+            "%u,%u,%u,%u,%s,%u,%u,%d,%.17g,%u,%.17g,%.17g,%.17g,%u,%u\n",
             row.primary, row.secondary, row.parent_primary, row.parent_secondary,
             row.via, row.left, row.right, row.votes, row.ratio, row.blocks,
-            row.confidence, row.as_exact, row.as_topology);
+            row.confidence, row.as_exact, row.as_topology,
+            row.eligible_other_left, row.eligible_other_right);
         std::fputs(line.c_str(), csv.get());
       };
       context.call_trace_ = &trace;

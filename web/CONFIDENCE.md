@@ -1,5 +1,7 @@
 # Call-position confidence and independent libclang references
 
+See [Reviewing positional ties](AMBIGUITY.md) for per-match eligible alternatives and reproducibility results.
+
 ## What the score measures
 
 The function step casts one vote. Every matched block also casts a vote.
@@ -83,8 +85,7 @@ Disabling both position steps on x86-64 removed 8,556 predictions and
 added 8,180. That cost 571 agreements and added 297 conflicts. The two
 steps also affect later decisions. Keep them enabled. Tracing on and off
 in the same CLI produced identical function rows. The prior Python wheel
-chose the same pairs but differed on 15 rows of match metadata. The
-cause of that cross-build difference remains open.
+chose the same pairs but differed on 15 rows of match metadata. The [component order experiment](AMBIGUITY.md#controlled-reversal-and-fixture-rerun) reproduced every discrepancy.
 
 ### Does group size transfer?
 

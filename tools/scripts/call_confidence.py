@@ -1,4 +1,4 @@
-"""Audit call-position evidence in BINDIFF_CALL_TRACE output against held-out pairs."""
+"""Report call-position ambiguity and optionally audit against held-out pairs."""
 import argparse
 import csv
 import json
@@ -79,6 +79,15 @@ def audit(db, trace, pairs):
         else:
             label = "unknown"
         via = row["via"]
+        if via not in ("direct", "exact", "topology", "exact+topology"):
+            raise ValueError(f"Unknown assignment route: {via}")
+        if min(int(row["left"]), int(row["right"])) < 1:
+            raise ValueError("Expected positive candidate counts")
+        if "eligible_other_left" in row or "eligible_other_right" in row:
+            for side in ("left", "right"):
+                value = row.get("eligible_other_" + side)
+                if value is None or not 0 <= int(value) < int(row[side]):
+                    raise ValueError(f"Invalid eligible alternative count on {side}")
         groups[via].append((label, row))
         if via != "direct":
             groups["forwarded"].append((label, row))
@@ -95,16 +104,40 @@ def audit(db, trace, pairs):
     return {k: summarize(v) for k, v in groups.items()}
 
 
+def write_ambiguity(path, rows):
+    """Report candidate group sizes separately from the original score."""
+    with path.open("x", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("primary", "secondary", "confidence", "positional_tie",
+                         "via", "left", "right", "other_left", "other_right",
+                         "eligible_other_left", "eligible_other_right"))
+        for row in rows:
+            left, right = int(row["left"]), int(row["right"])
+            writer.writerow((hex(int(row["primary"])), hex(int(row["secondary"])),
+                             row["confidence"], int(row["via"] != "direct"),
+                             row["via"], left, right, left - 1, right - 1,
+                             row.get("eligible_other_left", "unknown"),
+                             row.get("eligible_other_right", "unknown")))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("database", "trace", "reference"):
+    for arg in ("database", "trace"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("reference", nargs="?", type=Path)
+    parser.add_argument("--ambiguity", type=Path,
+                        help="Write a new per-assignment CSV, with or without reference labels")
     parser.add_argument("--training", type=Path,
                         help="Scores JSON from a separate training pair")
     args = parser.parse_args()
+    if not args.reference and (args.training or not args.ambiguity):
+        parser.error("Provide a reference for scoring or use --ambiguity without --training")
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         with args.trace.open(newline="") as stream:
-            result = audit(db, csv.DictReader(stream), read_pairs(args.reference))
+            rows = list(csv.DictReader(stream))
+            result = audit(db, rows, read_pairs(args.reference) if args.reference else [])
     if args.training:
         result["transfer"] = evaluate_buckets(result, json.loads(args.training.read_text()))
+    if args.ambiguity:
+        write_ambiguity(args.ambiguity, rows)
     print(json.dumps(result, indent=2, sort_keys=True))

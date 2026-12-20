@@ -36,6 +36,8 @@ struct NeighbourEvidence {
   double ratio;
   size_t blocks;
   double confidence, as_exact, as_topology;
+  // Other eligible primaries for this secondary and vice versa.
+  size_t eligible_other_left, eligible_other_right;
 };
 
 struct CallTrace {
