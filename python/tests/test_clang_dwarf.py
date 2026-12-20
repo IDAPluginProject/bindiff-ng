@@ -120,3 +120,17 @@ def test_read_elf_rejects_empty_dwarf_even_when_headers_match(tmp_path, monkeypa
     monkeypatch.setattr(oracle, "tool", lambda _: "echo")
     with pytest.raises(ValueError, match="no unambiguous subprograms"):
         oracle.read_elf(binary, tmp_path / "image.debug")
+
+
+def test_truth_hash_covers_exact_csv(tmp_path, monkeypatch, capsys):
+    import hashlib
+    import json
+
+    dest = tmp_path / "truth.csv"
+    monkeypatch.setattr(oracle, "read_elf", lambda image, debug: (
+        {("unit", "foo", "foo"): 10}, {"sha256": image.name}))
+    monkeypatch.setattr("sys.argv", ["clang_dwarf.py", "0", "1", "left", "right",
+                                     "--truth", str(dest)])
+    oracle.main()
+    metadata = json.loads(capsys.readouterr().out)
+    assert metadata["reference_sha256"] == hashlib.sha256(dest.read_bytes()).hexdigest()

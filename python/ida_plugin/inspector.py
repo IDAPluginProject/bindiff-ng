@@ -28,7 +28,7 @@ ida_kernwin = ida_kernwin_if_loaded()
 NOTHING_SELECTED = "Select a match to inspect it."
 
 if IDA_AVAILABLE:
-    from bindiff.qt_shim import QtGui, QtWidgets
+    from bindiff.qt_shim import QtCore, QtGui, QtWidgets
     from ida_plugin.panels import _fixed_font_family, tints_for
 
     # -- enum spellings ---------------------------------------------------
@@ -47,6 +47,34 @@ if IDA_AVAILABLE:
         letters = "".join(letter for letter, _name, differs in changed
                           if differs)
         return letters if letters else "nothing"
+
+    def _evidence_panel(database, match_id, ambiguity):
+        # Legacy files lack a functionid index. Never scan on selection.
+        panel = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        toggle = QtWidgets.QPushButton("Block algorithms and review reasons")
+        toggle.setCheckable(True)
+        layout.addWidget(toggle)
+        body = QtWidgets.QLabel()
+        body.setWordWrap(True)
+        body.setTextFormat(getattr(QtCore.Qt, "TextFormat", QtCore.Qt).PlainText)
+        body.hide()
+        layout.addWidget(body)
+
+        def expand(opened):
+            if opened and not body.text():
+                evidence = database.match_evidence(match_id)
+                lines = []
+                if ambiguity:
+                    lines.append(f"Assignment route · {ambiguity[0]}")
+                lines.extend(f"Review · {reason}" for reason in evidence["review"])
+                lines.extend(f"{count} × {name}" for name, count in evidence["blocks"])
+                body.setText("\n".join(lines))
+            body.setVisible(opened)
+
+        toggle.toggled.connect(expand)
+        return panel
 
     class InspectorForm(ida_kernwin.PluginForm):
         """Everything true of exactly one pair, engine vocabulary included.
@@ -216,6 +244,8 @@ if IDA_AVAILABLE:
             caveat = QtWidgets.QLabel(view.coverage_caveat)
             caveat.setWordWrap(True)
             self._layout.addWidget(caveat)
+            self._layout.addWidget(_evidence_panel(
+                self._session.controller.database, match_id, row.ambiguity))
 
             self._layout.addWidget(
                 self._heading(f"Changed · {_changed_letters(view.changed)}"))

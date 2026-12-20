@@ -196,7 +196,7 @@ COLUMNS: Sequence[tuple[str, str]] = (
     # Lens-specific and reference columns, off by default.
     ("outcome", "Outcome"),
     ("comments_available", "Comments"),
-    ("confidence", "Block coverage"),
+    ("confidence", "Confidence"),
     ("change", "Changed (letters)"),
     ("address_primary", "Address here"),
     ("name_primary", "Name here"),

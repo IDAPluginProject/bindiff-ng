@@ -120,3 +120,10 @@ h2 { font-size:15px; font-weight:600; overflow-wrap:anywhere }
   .explore {padding:8px 10px; gap:6px}
   .explore > button {font-size:12px; padding:6px 8px}
 }
+
+.inspector { margin-top:10px; max-height:24vh; overflow:auto; font-size:13px }
+.inspector summary { cursor:pointer; font-weight:600 }
+.inspector table { width:100%; border-collapse:collapse; text-align:left }
+.inspector td, .inspector th { padding:5px 0; border-bottom:1px solid var(--edge); overflow-wrap:anywhere }
+.inspector :is(td,th):last-child { text-align:right; font-variant-numeric:tabular-nums }
+.inspector p { margin:8px 0; color:var(--muted) }

@@ -21,7 +21,7 @@ from ida_plugin.ui_logic import (
     STATE_REPLACED, STATE_SKIPPED, STATE_VERIFIED, ChangeType, MatchRow,
     parse_address_query, text_query_narrows)
 
-KEYS = ("sim", "coverage", "changed", "state", "found-by", "trust")
+KEYS = ("sim", "confidence", "coverage", "changed", "state", "found-by", "trust")
 
 _ASPECTS = {
     "graph": ChangeType.STRUCTURAL,
@@ -56,7 +56,7 @@ def _parse_term(token: str) -> Optional[Term]:
     key = key.lower()
     if key not in KEYS or not rest:
         return None
-    if key in ("sim", "coverage"):
+    if key in ("sim", "confidence", "coverage"):
         found = _NUMBER.match(rest)
         if not found:
             return None
@@ -108,7 +108,7 @@ class Query:
     def _term_holds(self, term: Term, row: MatchRow) -> bool:
         if term.key == "sim":
             return _compare(term.op, row.similarity, float(term.value))
-        if term.key == "coverage":
+        if term.key in ("confidence", "coverage"):
             return _compare(term.op, row.confidence, float(term.value))
         if term.key == "changed":
             if term.value == "any":

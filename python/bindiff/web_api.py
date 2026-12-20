@@ -84,10 +84,10 @@ def _graph(service, query):
         a, b = db.files()
         left = load_graph(service.exports.get(primary), row.address_primary, a.hash or None)
         right = load_graph(service.exports.get(secondary), row.address_secondary, b.hash or None)
-        pairs = db.basic_block_matches(match)
+        evidence, pairs = db.match_evidence(match, with_pairs=True)
         changes = changed_addresses(left[0], right[0], db.instruction_matches(match))
     return dict(primary=_side(left, changes[0]), secondary=_side(right, changes[1]),
-                pairs=[[hex(a), hex(b)] for a, b in pairs])
+                evidence=evidence, pairs=[[hex(a), hex(b)] for a, b in pairs])
 
 
 def _runtime(path):

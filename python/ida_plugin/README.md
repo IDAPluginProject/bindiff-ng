@@ -167,7 +167,7 @@ becomes a removable chip:
 | key | values |
 | --- | --- |
 | `sim:` | a number 0-1, optionally with `<`, `<=`, `>`, `>=`, `=`; bare means `>=` |
-| `coverage:` | same forms as `sim:` |
+| `confidence:` | same forms as `sim:`. The legacy alias `coverage:` also filters confidence. |
 | `changed:` | `graph`, `instructions`, `operands`, `jumps`, `entry`, `loops`, `calls`, or `any` / `none` |
 | `state:` | `unverified`, `verified`, `by-hand`, `imported`, `ported`, `skipped`, `replaced`, `refused` |
 | `found-by:` | any substring of the engine step's name, e.g. `hash` |
@@ -256,3 +256,11 @@ drives the workbench, and writes a JSON report.
 Nothing in a view reaches into the controller: views read `session` and call
 handlers the plugin supplies. `session.can(action)` is asked afresh every
 time it matters.
+
+### Inspect a match
+
+Right-click a matched function, choose **Inspect**, then expand **Block
+algorithms and review reasons**. The inspector reads the block counts
+on demand. It shows the assignment route when available and calls out
+positional ties, competing partners and missing block matches. Confidence
+is a weighted score. The block counts show which algorithms received credit.

@@ -74,6 +74,7 @@ def test_compare_and_graph(request_web, monkeypatch):
     status, graph = request_web(path + "&match=" + str(row["id"]))
     assert status == 200, graph
     assert graph["pairs"]
+    assert sum(n for _, n in graph["evidence"]["blocks"]) == len(graph["pairs"])
     assert graph["primary"]["blocks"][0]["lines"][0]["address"].startswith("0x")
     assert request_web(path + "&match=987654")[0] == 404
 

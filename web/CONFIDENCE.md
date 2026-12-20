@@ -1,5 +1,7 @@
 # Call-position confidence and independent libclang references
 
+See the [complete ARM64 rerun and held-out calibration](CALIBRATION.md) for newer results. The partial comparison below is historical.
+
 See [Reviewing positional ties](AMBIGUITY.md) for per-match eligible alternatives and reproducibility results.
 
 ## What the score measures

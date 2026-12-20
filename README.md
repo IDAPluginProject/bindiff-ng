@@ -24,7 +24,7 @@ a plausible match into a misleading name.
 
 | Problem | What the fork changes | Why it helps |
 | --- | --- | --- |
-| A tiny function can score 1.00 against an unrelated function. | The inspector puts the matching method, coverage and change flags beside the score. | You can see whether the match came from a byte hash or from address order. |
+| A tiny function can score 1.00 against an unrelated function. | The inspector puts the matching method, confidence and change flags beside the score. | You can see whether the match came from a byte hash or from address order. |
 | A bulk rename can overwrite careful analysis. | Preview each outcome and select just the replacements. | Review the risky edits together before writing anything. |
 | A rerun can rediscover a copied name and treat it as fresh evidence. | **Compare again** carries confirmed pairs into the next run and restores their marks. | Your decisions guide matching in neighboring functions and remain visible afterward. |
 | Comparing a series of releases takes repeated manual work. | Call the same engine from Python and read its SQLite results directly. | Automate comparisons and reports, then open only the pairs that need judgment in IDA. |
@@ -160,8 +160,8 @@ move IDA’s disassembly as you move through the table.
 | **All** | Search the full result by name, address, matching step or change type. |
 
 The **Match inspector** explains which algorithm paired two functions and
-shows similarity, block coverage, instruction counts and edge counts. **Trust**
-combines the matching method with similarity and coverage. Even a high score
+shows similarity, confidence, matched blocks, instruction counts and edge counts. **Trust**
+combines the matching method with similarity and confidence. Even a high score
 from address order alone warrants review. For example, the sample comparison
 pairs `_cexit` with `_free` at **1.00 similarity** using address sequence.
 That score describes how closely the bodies line up. It doesn’t establish
@@ -185,7 +185,7 @@ can still highlight operand differences from the original exports.
 
 Try `changed:graph sim:<0.8` to find structural changes below 80% similarity,
 or `trust:check found-by:hash` to inspect a matching method. Recognized terms
-become removable chips. You can also search by `coverage:` and `state:`.
+become removable chips. You can also search by `confidence:` and `state:`.
 
 ![Modify filters with an Outcome include, a regular-expression exclusion and a suspended negated Trust rule](docs/images/filter-rules.png)
 

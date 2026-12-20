@@ -173,8 +173,10 @@ function Start({open, back}: {open: (data: Result)=>void; back?: ()=>void}) {
   </main>
 }
 
+type DetailGraph = GraphData & {evidence?: {blocks: [string, number][]; review: string[]}}
+
 function Detail({result, match:m}: {result:Result; match:Match}) {
-  const [graph, setGraph] = useState<GraphData>()
+  const [graph, setGraph] = useState<DetailGraph>()
   const [error, setError] = useState('')
   useEffect(()=>{
     setGraph(undefined)
@@ -182,7 +184,7 @@ function Detail({result, match:m}: {result:Result; match:Match}) {
     const ctrl = new AbortController()
     const params = new URLSearchParams({primary:result.primary,secondary:result.secondary,match:String(m.id)})
     if(result.config_id) params.set('config_id',result.config_id)
-    request<GraphData>('/api/graph?' + params, {signal:ctrl.signal})
+    request<DetailGraph>('/api/graph?' + params, {signal:ctrl.signal})
       .then(data=>setGraph(data)).catch(e=>{if(!ctrl.signal.aborted)setError(message(e))})
     return ()=>ctrl.abort()
   },[result,m.id])
@@ -197,6 +199,15 @@ function Detail({result, match:m}: {result:Result; match:Match}) {
           Eligible alternatives <b>{m.ambiguity.eligible_other_left} primary · {m.ambiguity.eligible_other_right} secondary</b>
         </span>
       </div>}
+      {graph?.evidence && <details className="inspector">
+        <summary>Match inspector · {graph.evidence.blocks.length} block algorithms</summary>
+        {!m.ambiguity && <p>No assignment ambiguity recorded.</p>}
+        {graph.evidence.review.map(reason => <p key={reason}><b>Review</b> · {reason}</p>)}
+        <table><thead><tr><th>Block algorithm</th><th>Matched blocks</th></tr></thead>
+          <tbody>{graph.evidence.blocks.map(([name,count]) =>
+            <tr key={name}><td>{name}</td><td>{count}</td></tr>)}</tbody></table>
+        <p>Counts show which steps matched blocks. Confidence is a weighted score, not a probability.</p>
+      </details>}
     </div>
     <div className="drawing">{graph ? <Graph data={graph}/> : error ? <p role="alert">{error}</p> : <div className="center"><LoaderCircle className="spin"/>Loading graph</div>}</div>
   </section>

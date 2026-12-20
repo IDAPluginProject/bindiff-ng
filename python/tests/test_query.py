@@ -59,6 +59,8 @@ class TestMatching:
     def test_sim_and_coverage_compare(self):
         assert parse_query("sim:<0.8").matches(row(similarity=0.5))
         assert not parse_query("sim:<0.8").matches(row(similarity=0.9))
+        assert parse_query("confidence:>=0.5").matches(row(confidence=0.5))
+        assert not parse_query("confidence:>0.5").matches(row(confidence=0.5))
         assert parse_query("coverage:>=0.5").matches(row(confidence=0.5))
         assert not parse_query("coverage:>0.5").matches(row(confidence=0.5))
 

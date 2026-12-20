@@ -104,3 +104,12 @@ Run from the repository root with Python Playwright installed. Pass
   IDA 9 GUI. It runs against a disposable fixture locally.
 
 See [large comparison benchmarks](BENCHMARKS.md) for timings and reproduction commands.
+
+### Inspect a match
+
+Select a function and expand **Match inspector** above the graph. Each
+row counts the blocks attributed to a matching algorithm. A positional
+tie and a competing eligible partner are separate reasons to review the
+pair. A missing ambiguity record gives no information about alternatives.
+The counts describe the recorded matches, not the probability of a correct
+pair. Changing selection loads the new function's evidence with its graph.

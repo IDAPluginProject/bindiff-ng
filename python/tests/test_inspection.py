@@ -3,7 +3,7 @@ expansion. Pure content; the inspector renders it."""
 
 from ida_plugin.inspection import build_inspection
 from ida_plugin.session import ResultMeta
-from ida_plugin.ui_logic import ChangeType, MatchRow
+from ida_plugin.ui_logic import COLUMNS, ChangeType, MatchRow
 
 META = ResultMeta("/x.BinDiff", "a.i64", "b.i64", 10, 1, 2, False)
 
@@ -32,8 +32,9 @@ def test_measures_carry_token_expansion_and_value():
     view = build_inspection(row(), META, threshold=0.5)
     by_label = {m.label: m for m in view.measures}
     assert by_label["Similarity"].value == "0.64"
-    assert by_label["Block coverage"].token == "confidence"
-    assert by_label["Block coverage"].value == "0.91"
+    assert dict(COLUMNS)["confidence"] == by_label["Confidence"].label
+    assert by_label["Confidence"].token == "confidence"
+    assert by_label["Confidence"].value == "0.91"
     assert by_label["Algorithm class"].value == "structural"
     assert by_label["Found by"].token == "function: edges callgraph MD index"
     assert by_label["Found by"].value == "call-graph edges"
@@ -95,3 +96,37 @@ def test_inspector_name_button_does_not_request_auxiliary_writes():
     assert view.port_label == "Port name only"
     assert view.names_only
     assert not build_inspection(row(), META, threshold=0.5).names_only
+
+
+def test_inspector_records_votes_and_separate_review_reasons():
+    import sqlite3
+    from bindiff.database import BinDiffDatabase
+
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE function(id, address1, address2, algorithm);
+        CREATE TABLE functionalgorithm(id,name);
+        INSERT INTO functionalgorithm VALUES(1,'function: call graph neighbour assignment');
+        INSERT INTO function VALUES(7,10,20,1);
+        CREATE TABLE basicblock(functionid, algorithm);
+        CREATE TABLE basicblockalgorithm(id,name);
+        INSERT INTO basicblockalgorithm VALUES (1,'hash'),(2,'edges');
+        INSERT INTO basicblock VALUES(7,1),(7,1),(7,2),(7,42),(8,1);
+    """)
+    db = BinDiffDatabase(con, ":memory:", False)
+    legacy = db.match_evidence(7)
+    assert legacy["blocks"] == [("hash", 2), ("Unknown", 1), ("edges", 1)]
+    assert legacy["review"] == []
+    con.executescript("""
+        CREATE TABLE match_ambiguity(address1,address2,via,eligible_other_left,eligible_other_right);
+        INSERT INTO match_ambiguity VALUES(10,20,'exact+topology',2,0);
+    """)
+    assert len(db.match_evidence(7)["review"]) == 2
+    con.execute("UPDATE match_ambiguity SET via='direct'")
+    assert db.match_evidence(7)["review"] == ["Other eligible partners competed for this pair."]
+    con.execute("UPDATE function SET algorithm=2")
+    assert db.match_evidence(7) == legacy
+    con.execute("DROP TABLE basicblockalgorithm")
+    assert db.match_evidence(7)["blocks"] == [("Unknown", 4)]
+    con.execute("DELETE FROM basicblock")
+    assert db.match_evidence(7)["review"] == ["No matched blocks were recorded."]

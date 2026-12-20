@@ -610,7 +610,7 @@ if IDA_AVAILABLE:
             result and something to write to.
 
             `ignore_floors` is the inspector's "I have read this pair and I
-            want it": the block-coverage floor is that same judgement made in
+            want it": the confidence floor is that same judgement made in
             bulk, so it goes too. It is a keyword rather than a threshold of
             0.0 because the footer's slider reaches 0.00, and reading intent
             out of a number the user can dial made the footer's preview and

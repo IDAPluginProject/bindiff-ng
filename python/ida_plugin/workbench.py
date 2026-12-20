@@ -594,7 +594,7 @@ if IDA_AVAILABLE:
             self._port.clicked.connect(lambda _c=False: on_port())
 
             caption = QtWidgets.QLabel(
-                f"Block coverage floor {DEFAULT_PORT_MIN_CONFIDENCE:.2f} · "
+                f"Confidence floor {DEFAULT_PORT_MIN_CONFIDENCE:.2f} · "
                 "at 0.50 the measured precision was 93.8%")
 
             column = QtWidgets.QVBoxLayout(self)

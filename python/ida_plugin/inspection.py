@@ -63,7 +63,8 @@ def build_inspection(row: MatchRow, meta: Optional["ResultMeta"], *,
     trust = Trust(row.trust) if row.trust in Trust._value2member_map_ else Trust.CHECK
     measures = (
         Measure("Similarity", "similarity", f"{row.similarity:.2f}"),
-        Measure("Block coverage", "confidence", f"{row.confidence:.2f}"),
+        Measure("Confidence", "confidence", f"{row.confidence:.2f}"),
+        Measure("Ambiguity", "primary / secondary", row.ambiguity_text),
         Measure("Algorithm class", "algorithm class",
                 algorithm_class(row.algorithm).value),
         Measure("Found by", row.algorithm, found_by(row.algorithm)),

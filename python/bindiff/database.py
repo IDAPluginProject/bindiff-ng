@@ -387,6 +387,42 @@ class BinDiffDatabase:
                 (_to_unsigned(primary), _to_unsigned(secondary)))
         return grouped
 
+    def match_evidence(self, match_id, *, with_pairs=False):
+        """Read block assignments once, optionally reusing them for the graph."""
+        from collections import Counter
+        from .ambiguity import ambiguity_sql
+
+        sql = self._connection
+        columns, join = ambiguity_sql(sql)
+        reasons = []
+        if join:
+            row = sql.execute(f"SELECT {columns} FROM function f {join} WHERE f.id=?",
+                              (match_id,)).fetchone()
+            if row and row[0]:
+                if row[0] != "direct":
+                    reasons.append("Multiple functions shared a call position.")
+                if row[1] or row[2]:
+                    reasons.append("Other eligible partners competed for this pair.")
+
+        labels = {}
+        if sql.execute("PRAGMA table_info(basicblockalgorithm)").fetchone():
+            labels = dict(sql.execute("SELECT id, name FROM basicblockalgorithm"))
+        counts = Counter()
+        pairs = []
+        fields = "algorithm" if labels else "NULL"
+        if with_pairs:
+            fields += ", address1, address2"
+        for row in sql.execute(f"SELECT {fields} FROM basicblock WHERE functionid=?",
+                               (match_id,)):
+            counts[labels.get(row[0]) or "Unknown"] += 1
+            if with_pairs:
+                pairs.append((_to_unsigned(row[1]), _to_unsigned(row[2])))
+        if not counts:
+            reasons.append("No matched blocks were recorded.")
+        evidence = dict(blocks=sorted(counts.items(), key=lambda x: (-x[1], x[0])),
+                        review=reasons)
+        return (evidence, pairs) if with_pairs else evidence
+
     def basic_block_matches(self, match_id: int) -> List[tuple]:
         """Matched basic block pairs for one function match.
 

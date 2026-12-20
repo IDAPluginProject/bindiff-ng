@@ -39,7 +39,7 @@ TRUST_RANK = {Trust.WEAK.value: 0, Trust.CHECK.value: 1, Trust.STRONG.value: 2}
 WEAK_SIMILARITY = 0.5
 # A structural step needs both numbers here to be Strong; 0.81 reads Check.
 STRONG_STRUCTURAL_SIMILARITY = 0.85
-STRONG_STRUCTURAL_COVERAGE = 0.85
+STRONG_STRUCTURAL_CONFIDENCE = 0.85
 # A positional step is never Strong; at this similarity it earns a look.
 CHECK_POSITIONAL_SIMILARITY = 0.85
 
@@ -79,7 +79,7 @@ def assess(similarity: float, confidence: float, algorithm: str) -> Trust:
                 else Trust.WEAK)
     if kind is AlgorithmClass.STRUCTURAL and (
             similarity >= STRONG_STRUCTURAL_SIMILARITY
-            and confidence >= STRONG_STRUCTURAL_COVERAGE):
+            and confidence >= STRONG_STRUCTURAL_CONFIDENCE):
         return Trust.STRONG
     return Trust.CHECK
 
@@ -94,7 +94,7 @@ def explain(trust: Trust, algorithm: str, similarity: float,
         if kind is AlgorithmClass.EXACT:
             return ("Found by a whole-body signature, which is right in "
                     "practically every measured case.")
-        return "Structural match with high similarity and block coverage."
+        return "Structural match with high similarity and confidence."
     if trust is Trust.WEAK:
         if kind is AlgorithmClass.POSITIONAL:
             return ("Paired by address order among the leftovers -- right "
@@ -111,9 +111,9 @@ def explain(trust: Trust, algorithm: str, similarity: float,
 
 
 BLOCK_COVERAGE_CAVEAT = (
-    "Block coverage says how much of the flow graph lined up. It does not "
-    "say the pair is right. Trust weighs it against the algorithm that found "
-    "the pair.")
+    "Confidence is a weighted score, not a probability. Block coverage and "
+    "confidence can differ. Ambiguity counts other eligible primary and "
+    "secondary functions. A dash means no evidence was recorded.")
 
 _FOUND_BY = {
     "function: name hash matching": "name hash",

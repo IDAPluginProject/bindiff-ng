@@ -214,6 +214,7 @@ def main():
             writer.writerow(["address1", "address2", "unit", "name", "linkage"])
             for k in sorted(keys, key=left.get):
                 writer.writerow([hex(left[k]), hex(right[k]), *k])
+        summary["reference_sha256"] = hashlib.sha256(args.truth.read_bytes()).hexdigest()
     if args.result:
         reference = {left[k]: right[k] for k in keys}
         summary["results"] = {

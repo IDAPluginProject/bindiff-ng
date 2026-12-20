@@ -44,10 +44,10 @@ def test_the_old_forms_are_not_referenced():
 
 
 def test_the_port_floors_are_not_read_out_of_the_threshold():
-    """The footer previews with the constant coverage floor, and its slider
+    """The footer previews with the constant confidence floor, and its slider
     reaches 0.00. A handler that dropped the floor whenever the threshold was
     0.0 made the footer undercount what the same click would write -- by
-    exactly the low-coverage pairs it said it would skip."""
+    exactly the low-confidence pairs it said it would skip."""
     source = Path(plugin.__file__).read_text(encoding="utf-8")
     assert "floors_for_comments" not in source
     assert "0.0 if ignore_floors else DEFAULT_PORT_MIN_CONFIDENCE" in source

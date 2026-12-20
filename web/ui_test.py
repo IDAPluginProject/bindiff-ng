@@ -26,7 +26,10 @@ def exercise(page):
             return request.fulfill(json=dict(matches=matches, confidence=.9, similarity=.75,
                                              elapsed_ms=5, unmatched_primary=0, unmatched_secondary=0))
         if path == "api/graph":
-            return request.fulfill(json=dict(primary=side, secondary=side, pairs=[["0x1", "0x1"]]))
+            return request.fulfill(json=dict(primary=side, secondary=side,
+                                             evidence=dict(blocks=[["Block hash " + request.request.url.split("match=")[1], 1]],
+                                                           review=["Review example"]),
+                                             pairs=[["0x1", "0x1"]]))
         if path == "api/sync":
             body = request.request.post_data_json
             if "match" in body:
@@ -52,12 +55,17 @@ def exercise(page):
     expect(page.locator(".detail h2")).to_contain_text("left_499")
     expect(page.locator(".ambiguity")).to_contain_text("3 primary · 0 secondary")
     expect(page.locator(".ambiguity")).to_contain_text("Positional tie")
+    page.locator(".inspector summary").click()
+    expect(page.locator(".inspector tbody")).to_contain_text("Block hash 499")
+    expect(page.locator(".inspector")).to_contain_text("Review example")
     page.get_by_label("Filter matches").select_option("contested")
     expect(page.locator('[role="option"]')).to_have_count(2)
     page.get_by_label("Filter matches").select_option("tie")
     expect(page.locator('[role="option"]')).to_have_count(1)
     page.get_by_label("Filter matches").select_option("operands")
     expect(page.locator(".ambiguity")).to_have_count(0)
+    page.locator(".inspector summary").click()
+    expect(page.locator(".inspector tbody td").first).to_have_text("Block hash 2")
     expect(page.get_by_role("option").filter(has_text="left_2")).to_have_count(1)
     page.get_by_role("button", name="Sync IDA").click()
     expect(page.get_by_role("button", name="IDA linked")).to_be_visible()
