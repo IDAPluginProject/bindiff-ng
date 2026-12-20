@@ -61,6 +61,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_neighbour_assignment.h"
 #include "third_party/zynamics/bindiff/reader.h"
 #include "third_party/zynamics/bindiff/sidecar.h"
 #include "third_party/zynamics/bindiff/start_ui.h"
@@ -733,7 +734,33 @@ absl::Status BinDiffMain(int argc, char* argv[]) {
     MatchingContext context(*call_graph1, *call_graph2, flow_graphs1,
                             flow_graphs2, fixed_points);
     context.SetFeatureIndices(&features1, &features2);
+    // Single-pair CLI diagnostic. Never overwrite an existing trace or
+    // accidentally truncate one of the input files.
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> csv(nullptr, std::fclose);
+    CallTrace trace;
+    if (const char* path = std::getenv("BINDIFF_CALL_TRACE"); path && *path) {
+      csv.reset(std::fopen(path, "wx"));
+      if (!csv) {
+        return absl::FailedPreconditionError(
+            absl::StrCat("Cannot create new call trace: ", path));
+      }
+      std::fputs("primary,secondary,parent_primary,parent_secondary,via,left,"
+                 "right,votes,ratio,blocks,confidence,as_exact,as_topology\n",
+                 csv.get());
+      trace.record = [&](const NeighbourEvidence& row) {
+        const auto line = absl::StrFormat(
+            "%u,%u,%u,%u,%s,%u,%u,%d,%.17g,%u,%.17g,%.17g,%.17g\n",
+            row.primary, row.secondary, row.parent_primary, row.parent_secondary,
+            row.via, row.left, row.right, row.votes, row.ratio, row.blocks,
+            row.confidence, row.as_exact, row.as_topology);
+        std::fputs(line.c_str(), csv.get());
+      };
+      context.call_trace_ = &trace;
+    }
     Diff(&context, default_callgraph_steps, default_basicblock_steps);
+    if (csv && (std::ferror(csv.get()) || std::fclose(csv.release()) != 0)) {
+      return absl::InternalError("Failed to write call trace");
+    }
 
     Histogram histogram;
     Counts counts;

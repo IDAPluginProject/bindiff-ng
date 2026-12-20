@@ -15,6 +15,8 @@
 #ifndef MATCH_FUNCTION_NEIGHBOUR_ASSIGNMENT_H_
 #define MATCH_FUNCTION_NEIGHBOUR_ASSIGNMENT_H_
 
+#include <functional>
+#include <string>
 #include <vector>
 
 #include "third_party/zynamics/bindiff/flow_graph.h"
@@ -23,6 +25,24 @@
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
 
 namespace security::bindiff {
+
+// One accepted neighbour match, with the same block histogram rescored
+// under the two positional steps. Diagnostic only, never a matching input.
+struct NeighbourEvidence {
+  Address primary, secondary, parent_primary, parent_secondary;
+  std::string via;
+  size_t left, right;
+  int votes;
+  double ratio;
+  size_t blocks;
+  double confidence, as_exact, as_topology;
+};
+
+struct CallTrace {
+  std::function<void(const NeighbourEvidence&)> record;
+  bool exact = false;
+  bool topology = false;
+};
 
 // Matches the functions every other step left over, by agreeing on their
 // call-graph neighbours and resolving the result as one global assignment.

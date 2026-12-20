@@ -32,6 +32,7 @@
 namespace security::bindiff {
 
 class CallGraph;
+struct CallTrace;
 class FeatureIndex;
 class MatchingStep;
 class MatchingStepFlowGraph;
@@ -69,6 +70,8 @@ class MatchingContext {
   MatchingContext(const MatchingContext&) = delete;
   MatchingContext& operator=(const MatchingContext&) = delete;
 
+  // Optional, borrowed for the duration of one comparison.
+  CallTrace* absl_nullable call_trace_ = nullptr;
   MatchingTimer<> timer_;
   CallGraph& primary_call_graph_;
   CallGraph& secondary_call_graph_;

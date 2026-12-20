@@ -25,7 +25,9 @@
 #include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/container/flat_hash_set.h"
 #include "third_party/zynamics/bindiff/call_graph.h"
+#include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
+#include "third_party/zynamics/bindiff/match/function_call_sequence.h"
 
 namespace security::bindiff {
 namespace {
@@ -74,6 +76,36 @@ double InstructionRatio(FlowGraph* lhs, FlowGraph* rhs) {
     return 0.0;
   }
   return static_cast<double>(std::min(left, right)) / std::max(left, right);
+}
+
+void TraceMatch(const CallTrace& trace, const FixedPoint& point,
+                const FlowGraph* parent1, const FlowGraph* parent2,
+                size_t left, size_t right, int votes) {
+  // Substitute one function vote without changing the winning algorithm,
+  // matched blocks or any weights. Use the same sigmoid as the real score.
+  Counts counts;
+  Histogram histogram;
+  Count(point, &counts, &histogram);
+  histogram.erase(point.GetMatchingStep());
+  auto rescore = [&](MatchingStepCallSequence::Accuracy mode) {
+    const MatchingStepCallSequence step(mode);
+    ++histogram[step.name()];
+    Confidences confidences;
+    const double score = GetConfidence(histogram, &confidences);
+    histogram.erase(step.name());
+    return score;
+  };
+  const char* via = trace.exact ? (trace.topology ? "exact+topology" : "exact")
+                                : (trace.topology ? "topology" : "direct");
+  trace.record({point.GetPrimary()->GetEntryPointAddress(),
+                point.GetSecondary()->GetEntryPointAddress(),
+                parent1 ? parent1->GetEntryPointAddress() : 0,
+                parent2 ? parent2->GetEntryPointAddress() : 0,
+                via, left, right, votes,
+                InstructionRatio(point.GetPrimary(), point.GetSecondary()),
+                point.GetBasicBlockFixedPoints().size(), point.GetConfidence(),
+                rescore(MatchingStepCallSequence::EXACT),
+                rescore(MatchingStepCallSequence::TOPOLOGY)});
 }
 
 struct Component {
@@ -431,6 +463,12 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
       FixedPoint& fixed_point = const_cast<FixedPoint&>(*fixed_point_it);
       FindFixedPointsBasicBlock(&fixed_point, &context, default_steps);
       UpdateFixedPointConfidence(fixed_point);
+      if (context.call_trace_) {
+        // Weight is the integer vote count plus at most half a vote.
+        TraceMatch(*context.call_trace_, fixed_point, primary_parent,
+                   secondary_parent, left.size(), right.size(),
+                   static_cast<int>(agreements.at(row).at(column)));
+      }
       fixed_points_discovered = true;
     }
   }

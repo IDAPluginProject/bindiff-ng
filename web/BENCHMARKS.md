@@ -1,5 +1,7 @@
 # Large comparison benchmarks
 
+See [Call-position confidence](CONFIDENCE.md) for the DWARF benchmarks and scoring experiments.
+
 Measurements from an Apple M5 Pro with 64 GiB of RAM, macOS 26.5, Python
 3.12 and Chrome. IDA 9.4 with BinExport 12 produced the inputs. Timings
 exclude IDA analysis and export. These are local observations, not limits

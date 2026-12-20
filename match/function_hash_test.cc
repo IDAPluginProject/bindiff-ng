@@ -14,17 +14,21 @@
 
 #include "third_party/zynamics/bindiff/match/function_hash.h"
 
+#include <cmath>
 #include <map>
 #include <memory>
 #include <string>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "third_party/absl/cleanup/cleanup.h"
 #include "third_party/absl/strings/str_cat.h"
 #include "third_party/zynamics/bindiff/call_graph.h"
+#include "third_party/zynamics/bindiff/config.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/instruction.h"
+#include "third_party/zynamics/bindiff/match/basic_block_entry_node.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
@@ -123,21 +127,49 @@ TEST_F(FunctionHashTest, CallerBodyEnablesDownstreamNeighbourMatch) {
     ASSERT_TRUE(context.AddFixedPoint(l(a), r(a + 0x4000),
                                       MatchingStep::kFunctionManualName).second);
   }
+  absl::Cleanup restore([] { config::RefreshMatchingStepConfidences(); });
+  ScopedConfiguredStep enabled("function: call graph neighbour assignment");
+  config::RefreshMatchingStepConfidences();
+  MatchingStepEntryNodes entry(kTopDown);
+  std::vector<NeighbourEvidence> rows;
+  CallTrace trace;
+  trace.record = [&](const NeighbourEvidence& row) { rows.push_back(row); };
+  context.call_trace_ = &trace;
   MatchingStepCallSequence topology(MatchingStepCallSequence::TOPOLOGY);
   MatchingStepCallGraphNeighbourAssignment neighbour;
   auto attempt = [&](FlowGraph* parent) {
     MatchingSteps steps{&topology, &neighbour};
     FlowGraphs primary{l(0x1200), l(0x1400)}, secondary{r(0x5200)};
     return topology.FindFixedPoints(l(0x1000), parent, primary, secondary,
-                                    context, steps, {});
+                                    context, steps, {&entry});
   };
   EXPECT_FALSE(attempt(r(0x5300)));
+  EXPECT_TRUE(rows.empty());
   ASSERT_TRUE(attempt(r(0x5000)));
   auto* match = context.FixedPointByPrimary(0x1200);
   ASSERT_NE(match, nullptr);
   EXPECT_EQ(match->GetSecondary(), r(0x5200));
   EXPECT_EQ(match->GetMatchingStep(), neighbour.name());
   EXPECT_EQ(context.FixedPointByPrimary(0x1400), nullptr);
+  ASSERT_EQ(rows.size(), 1);
+  const auto& row = rows.front();
+  EXPECT_EQ(row.primary, 0x1200);
+  EXPECT_EQ(row.secondary, 0x5200);
+  EXPECT_EQ(row.parent_primary, 0x1000);
+  EXPECT_EQ(row.parent_secondary, 0x5000);
+  EXPECT_EQ(row.via, "topology");
+  EXPECT_EQ(row.left, 2);
+  EXPECT_EQ(row.right, 1);
+  EXPECT_EQ(row.votes, 3);
+  EXPECT_EQ(row.ratio, 1.0);
+  EXPECT_EQ(row.blocks, 1);
+  EXPECT_EQ(row.confidence, match->GetConfidence());
+  // Keep the entry block's 0.2 vote. Only the function vote changes
+  // from 1.0 in this fixture to exact's 0.1 or topology's 0.0.
+  EXPECT_NEAR(row.confidence, 1.0 / (1.0 + std::exp(-1.0)), 1e-7);
+  EXPECT_NEAR(row.as_exact, 1.0 / (1.0 + std::exp(3.5)), 1e-7);
+  EXPECT_NEAR(row.as_topology, 1.0 / (1.0 + std::exp(4.0)), 1e-7);
+  EXPECT_FALSE(trace.topology);
   for (auto* binary : {left.get(), right.get()}) {
     for (auto* graph : binary->flow_graphs) graph->ResetMatches();
   }
