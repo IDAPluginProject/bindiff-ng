@@ -201,3 +201,35 @@ def test_legacy_missing_timings_are_not_zero():
     steps = _runtime(old)["steps"]
     assert steps and any(s["matches"] for s in steps)
     assert all(s["time"] is None and s["calls"] is None and s["downstream"] is None for s in steps)
+
+
+@pytest.mark.requires_extension
+def test_browser_reads_each_export_once_and_skips_legacy_payload(request_web, monkeypatch):
+    from bindiff import web_review
+
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "insider"
+    pair = {side: request_web("/upload", (fixture / f"insider_{compiler}.BinExport").read_bytes())[1]["id"]
+            for side, compiler in (("primary", "gcc"), ("secondary", "lcc"))}
+    legacy = request_web("/diff", pair)[1]
+    reads = []
+    original = web_review.read_functions
+
+    def count(path):
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(web_review, "read_functions", count)
+    monkeypatch.setattr(BinDiffService, "_read_result",
+                        lambda *args: pytest.fail("Duplicate legacy payload"))
+    for _ in range(3):
+        status, result = request_web("/api/compare", pair)
+        assert status == 200 and result["cached"]
+        assert len(result["matches"]) == len(legacy["matches"])
+        for side in ("primary", "secondary"):
+            assert result["unmatched_" + side] == len(legacy["unmatched_" + side])
+    for _ in range(2):
+        status, remaining = request_web("/api/review", dict(pair, action="list"))
+        assert status == 200
+        assert len(remaining["primary"]) == result["unmatched_primary"]
+        assert len(remaining["secondary"]) == result["unmatched_secondary"]
+    assert len(reads) == len(set(reads)) == 2

@@ -20,7 +20,6 @@
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
-#include "third_party/zynamics/bindiff/statistics.h"
 
 namespace security::bindiff {
 
@@ -51,13 +50,9 @@ void MatchingStepSequence::GetUnmatchedFlowGraphsByAddress(
   for (FlowGraph* flow_graph : flow_graphs) {
     // TODO(cblichmann): kLCS for most similar sequence of raw bytes?
     if (flow_graph->GetBasicBlockCount() && IsValidCandidate(flow_graph)) {
-      Counts counts;
-      Count(*flow_graph, &counts);
       // This should sort by number of instructions first and address second.
       const uint64_t feature =
-          1000 * (counts[Counts::kInstructionsLibrary] +
-                  counts[Counts::kInstructionsNonLibrary]) +
-          sequence;
+          1000ULL * flow_graph->GetInstructionCount() + sequence;
       sorted_by_size.emplace(feature, flow_graph);
     }
     ++sequence;

@@ -64,12 +64,12 @@ using ::security::binexport::GetInstructionAddress;
 
 namespace {
 
-// Historical exclusive limits, also used for zero or omitted config values.
-enum {
-  kMaxFunctionBasicBlocks = 5000,
-  kMaxFunctionEdges = 5000,
-  kMaxFunctionInstructions = 10000
-};
+// Preserve the previous full-matching budget. An explicit non-default cap
+// still requests full matching up to that cap for the corresponding dimension.
+bool NeedsBoundedMatching(size_t count, uint32_t historical_limit,
+                          uint32_t effective_limit, uint32_t default_limit) {
+  return count >= historical_limit && effective_limit == default_limit;
+}
 
 // Compare expression contents, never export-local expression IDs. Keep this
 // separate from mnemonic primes so changed instructions remain aligned. Do
@@ -1246,14 +1246,15 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   // good or bad. It doesn't reflect the current reality of the loaded graph
   // after truncation, but it does reflect the actual disassembly.
   const auto& limits = config::Proto().flow_graph_limits();
+  const auto& defaults = config::Defaults().flow_graph_limits();
   const uint32_t max_instructions = limits.max_instructions()
                                         ? limits.max_instructions()
-                                        : kMaxFunctionInstructions;
+                                        : defaults.max_instructions();
   const uint32_t max_edges =
-      limits.max_edges() ? limits.max_edges() : kMaxFunctionEdges;
+      limits.max_edges() ? limits.max_edges() : defaults.max_edges();
   const uint32_t max_blocks = limits.max_basic_blocks()
                                   ? limits.max_basic_blocks()
-                                  : kMaxFunctionBasicBlocks;
+                                  : defaults.max_basic_blocks();
   if (flow_graph->instructions_.size() >= max_instructions ||
       edges.size() >= max_edges || temp_addresses.size() >= max_blocks) {
     LOG(WARNING) << absl::StrCat(
@@ -1264,6 +1265,13 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
         " basic blocks, ", max_edges, " edges, ", max_instructions,
         " instructions).");
   } else {
+    flow_graph->use_bounded_matching_ =
+        NeedsBoundedMatching(temp_addresses.size(), 5000, max_blocks,
+                             defaults.max_basic_blocks()) ||
+        NeedsBoundedMatching(edges.size(), 5000, max_edges,
+                             defaults.max_edges()) ||
+        NeedsBoundedMatching(flow_graph->instructions_.size(), 10000,
+                             max_instructions, defaults.max_instructions());
     Graph temp_graph(boost::edges_are_unsorted_multi_pass, edges.begin(),
                      edges.end(), edge_properties.begin(),
                      temp_addresses.size());
@@ -1495,12 +1503,10 @@ int FlowGraph::GetInstructionCount(Vertex vertex) const {
 }
 
 int FlowGraph::GetInstructionCount() const {
-  int count = 0;
-  for (auto vertices = boost::vertices(graph_);
-       vertices.first != vertices.second; ++vertices.first) {
-    count += GetInstructionCount(*vertices.first);
-  }
-  return count;
+  // Consecutive blocks share the end/start offset. Their lengths sum to
+  // this range even with empty blocks. A discarded body has no vertices.
+  if (!GetBasicBlockCount()) return 0;
+  return static_cast<int>(instructions_.size() - graph_[Vertex{0}].instruction_start_);
 }
 
 size_t FlowGraph::GetBasicBlockCount() const { return num_vertices(graph_); }

@@ -75,3 +75,42 @@ def test_same_prefix_with_different_parent_positions():
     factor.parent_index = 5
     with pytest.raises(ValueError, match="Malformed operand parent"):
         _line(proto, instruction, 2)
+
+
+def test_graph_replacement_with_preserved_timestamp(tmp_path):
+    import os
+    from bindiff.binexport import _load_pb2
+
+    path = tmp_path / "graph.BinExport"
+    proto = _load_pb2().BinExport2()
+    proto.mnemonic.add(name="mov")
+    proto.instruction.add(address=2**64 - 4, raw_bytes=b"xx")
+    proto.instruction.add(raw_bytes=b"yy")
+    proto.basic_block.add().instruction_index.add(begin_index=0, end_index=2)
+    proto.flow_graph.add(entry_basic_block_index=0, basic_block_index=[0])
+    path.write_bytes(proto.SerializeToString())
+    entry = 2**64 - 4
+    lines = load_graph(path, entry)[0][entry]
+    assert [line.address for line in lines] == [entry, entry + 2]
+    replacement = tmp_path / "new"
+    proto.mnemonic[0].name = "add"
+    replacement.write_bytes(proto.SerializeToString())
+    os.utime(replacement, ns=(0, path.stat().st_mtime_ns))
+    replacement.replace(path)
+    assert load_graph(path, entry)[0][entry][0].mnemonic == "add"
+
+
+def test_implicit_graph_entry_after_unrelated_instructions(tmp_path):
+    from bindiff.binexport import _load_pb2
+
+    path = tmp_path / "implicit.BinExport"
+    proto = _load_pb2().BinExport2()
+    proto.mnemonic.add(name="mov")
+    proto.instruction.add(address=50, raw_bytes=b"x")
+    proto.instruction.add(address=100, raw_bytes=b"xx")
+    proto.instruction.add(raw_bytes=b"xyz")
+    proto.instruction.add(raw_bytes=b"y")
+    proto.basic_block.add().instruction_index.add(begin_index=3)
+    proto.flow_graph.add(entry_basic_block_index=0, basic_block_index=[0])
+    path.write_bytes(proto.SerializeToString())
+    assert load_graph(path, 105)[0][105][0].address == 105

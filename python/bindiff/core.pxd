@@ -6,6 +6,7 @@ Cython declarations for BinDiff core types.
 """
 
 from libcpp cimport bool
+from libcpp.memory cimport shared_ptr
 from libcpp.string cimport string
 from libcpp.vector cimport vector
 from libc.stdint cimport uint64_t
@@ -58,11 +59,36 @@ cdef extern from "python/bindiff/wrappers.h" namespace "security::bindiff":
                                    uint64_t fixed_points,
                                    void* user_data) noexcept
 
+    cdef cppclass RefinementGraphs:
+        pass
+
     int DiffBinaries(const string& primary_path,
                     const string& secondary_path,
                     const string& output_database,
                     DiffProgressFn progress,
-                    void* user_data) except + nogil
+                    void* user_data, shared_ptr[RefinementGraphs]* retain) except + nogil
+
+    ctypedef struct CRefinedBlock "security::bindiff::RefinedBlock":
+        uint64_t primary
+        uint64_t secondary
+        string algorithm
+        vector[pair[uint64_t, uint64_t]] instructions
+
+    ctypedef struct CRefinedMatch "security::bindiff::RefinedMatch":
+        double similarity
+        int flags
+        int edges
+        vector[CRefinedBlock] blocks
+
+
+    shared_ptr[RefinementGraphs] LoadRefinementGraphs(
+        const string& primary_path, const string& secondary_path) except + nogil
+
+    CRefinedMatch RefineMatch(
+        RefinementGraphs& graphs,
+        uint64_t primary_address, uint64_t secondary_address,
+        const vector[pair[uint64_t, uint64_t]]& existing,
+        const vector[string]& algorithms) except + nogil
 
     # Long-running like DiffBinaries, so the GIL is released around it too.
     int IncrementalDiff(const string& primary_path,

@@ -181,6 +181,32 @@ BinExport2 MakeValidCallGraphProto() {
   return proto;
 }
 
+TEST(CallGraphReadTest, DuplicateCallsAreLocalToEachCaller) {
+  auto proto = MakeValidCallGraphProto();  // Starts with 1 -> 0.
+  auto* cg = proto.mutable_call_graph();
+  cg->add_vertex()->set_address(0x2000);  // Alias for vertex 1.
+  cg->add_vertex()->set_address(0x3000);
+  for (auto [source, target] : {std::pair{3, 0}, {1, 2}, {2, 0}, {3, 0},
+                                {1, 1}, {1, 0}}) {
+    auto* edge = cg->add_edge();
+    edge->set_source_vertex_index(source);
+    edge->set_target_vertex_index(target);
+  }
+  CallGraph graph;
+  ASSERT_THAT(graph.Read(proto, "calls.BinExport"), IsOk());
+  const auto& g = graph.GetGraph();
+  ASSERT_EQ(boost::num_edges(g), 7);
+  int counts[4][4] = {};
+  for (auto [it, end] = boost::edges(g); it != end; ++it) {
+    auto& count = counts[boost::source(*it, g)][boost::target(*it, g)];
+    EXPECT_EQ(graph.IsDuplicate(*it), count > 0);
+    ++count;
+  }
+  EXPECT_EQ(counts[1][0], 3);
+  EXPECT_EQ(counts[1][1], 2);
+  EXPECT_EQ(counts[3][0], 2);
+}
+
 TEST(CallGraphReadTest, ValidProto) {
   CallGraph call_graph;
   ASSERT_THAT(call_graph.Read(MakeValidCallGraphProto(), "test.BinExport"),

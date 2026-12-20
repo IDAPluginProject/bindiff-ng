@@ -1,11 +1,14 @@
 """Persistent, transactional manual edits on a copy of an engine result."""
 import json
+from functools import lru_cache
+from types import MappingProxyType
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from .binexport import read_functions
-from .database import BinDiffDatabase
+from .database import BinDiffDatabase, _to_unsigned
+from .refinement import refine_manual_match
 
 
 def _target(path):
@@ -23,18 +26,31 @@ def reviewed_path(path: Path) -> Path:
     return target if target.is_file() else path
 
 
-def unmatched(service, primary, secondary, matches):
-    def side(export, matched):
-        return [dict(address=hex(f.address), name=f.best_name)
-                for f in read_functions(str(service.exports.get(export)))
-                if not f.is_library and f.address not in matched]
+@lru_cache(maxsize=2)
+def _function_index(path, identity):
+    # Keep only names and addresses. Retaining the entire instruction
+    # protobuf here would duplicate the CFG viewer's much larger cache.
+    return MappingProxyType({f.address: f.best_name for f in read_functions(str(path))
+                             if not f.is_library})
 
-    return dict(primary=side(primary, {m.address_primary for m in matches}),
-                secondary=side(secondary, {m.address_secondary for m in matches}))
+
+def review_functions(path):
+    stat = path.stat()
+    return _function_index(path, (stat.st_dev, stat.st_ino, stat.st_ctime_ns,
+                                  stat.st_mtime_ns, stat.st_size))
 
 
 def _candidates(service, body, db):
-    return unmatched(service, body["primary"], body["secondary"], db.matches())
+    # Add/remove and undo need current membership, not a sorted join of
+    # the full match rows and algorithms on every refresh.
+    result = {}
+    for side, column in (("primary", "address1"), ("secondary", "address2")):
+        functions = review_functions(service.exports.get(body[side]))
+        matched = {_to_unsigned(r[0]) for r in db._connection.execute(
+            f"SELECT {column} FROM function")}
+        result[side] = [dict(address=hex(address), name=name)
+                        for address, name in functions.items() if address not in matched]
+    return result
 
 
 def _selected(body, candidates):
@@ -61,7 +77,7 @@ def _preview(service, body, db):
 
 
 def _snapshot(sql, match):
-    # Only removals need the block and instruction rows. A confirmation
+    # Both additions and removals include child rows. A confirmation
     # changes two fields and can be undone without touching these tables.
     return json.dumps([
         [list(row) for row in sql.execute(query, (match,))]
@@ -112,6 +128,7 @@ def _edit(service, body, db, cursor, highest):
         highest += 1
         match = highest
         sql.execute("UPDATE function SET id=? WHERE id=?", (match, new.id))
+        refine_manual_match(service, body, sql, match, a, b)
         data = _snapshot(sql, match)
     else:
         match = body.get("match")
@@ -143,16 +160,27 @@ def _request(service, body, path, create=False):
             return _preview(service, body, db)
         if create:
             sql.execute("CREATE TABLE review_state AS SELECT 0 revision, 0 cursor, "
-                        "COALESCE(MAX(id),0) highest FROM function")
+                        "COALESCE(MAX(id),0) highest, (SELECT COALESCE(MAX(id),0) "
+                        "FROM basicblock) highest_block FROM function")
             sql.execute("CREATE TABLE review_history(step INTEGER PRIMARY KEY, action TEXT, "
                         "match_id INTEGER, data TEXT)")
         if not sql.execute("SELECT 1 FROM sqlite_master WHERE name='review_state'").fetchone():
             return dict(revision=0, undo=False, redo=False, **_candidates(service, body, db))
-        revision, cursor, highest = sql.execute("SELECT * FROM review_state").fetchone()
+        state = sql.execute("SELECT * FROM review_state").fetchone()
+        revision, cursor, highest = state[:3]
         match = None
         if writing:
             if type(body.get("revision")) is not int or revision != body["revision"]:
                 raise ValueError("Review has changed. Reopen the comparison.")
+            if "highest_block" not in state.keys():
+                # Earlier reviews could only remove block rows. Include any
+                # removed rows that may return on undo.
+                high = sql.execute("SELECT COALESCE(MAX(id),0) FROM basicblock").fetchone()[0]
+                for (data,) in sql.execute("SELECT data FROM review_history WHERE action='remove'"):
+                    for block in json.loads(data)[1]:
+                        high = max(high, block[0])
+                sql.execute("ALTER TABLE review_state ADD COLUMN highest_block INTEGER")
+                sql.execute("UPDATE review_state SET highest_block=?", (high,))
             match, cursor, highest = _edit(service, body, db, cursor, highest)
             revision += 1
             sql.execute("UPDATE review_state SET revision=?, cursor=?, highest=?",

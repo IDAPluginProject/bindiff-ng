@@ -1,5 +1,5 @@
 import {useRef, useState} from 'react'
-import {ListChecks, Redo2, Undo2, X} from 'lucide-react'
+import {Download, ListChecks, Redo2, Undo2, X} from 'lucide-react'
 import {request, type Match, type Result} from './main'
 import './review.css'
 
@@ -8,6 +8,22 @@ type Side = 'primary'|'secondary'
 type ReviewState = Record<Side,Candidate[]> & {revision:number; undo:boolean; redo:boolean; match?:number}
 type Preview = Record<Side,string>
 type Props = {result:Result; match?:Match; refresh:(id?:number)=>Promise<void>}
+
+async function download({primary,secondary,config_id}:Result) {
+  const response = await fetch('/api/download', {
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({primary,secondary,config_id})
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(()=>null)
+    throw new Error(body?.error || 'Could not download the comparison.')
+  }
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(await response.blob())
+  link.download = 'comparison.BinDiff'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href), 1000)
+}
 
 function Candidates({side, rows, address, choose, code}:{
   side:Side; rows:Candidate[]; address:string; choose:(address:string)=>void; code?:string
@@ -45,9 +61,14 @@ export default function Review({result,match,refresh}:Props) {
     setBusy(true)
     setError('')
     try {
+      if (action==='download') {
+        await download(result)
+        return
+      }
       const options = {
         method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({primary,secondary,config_id,action,revision:state?.revision,
+          options:action==='add' ? result.options : undefined,
           match:match?.id,address_primary:addresses.primary,address_secondary:addresses.secondary})
       }
       if(action==='preview') {
@@ -75,7 +96,10 @@ export default function Review({result,match,refresh}:Props) {
         <button disabled={busy || !state?.redo} onClick={()=>run('redo')}><Redo2 size={15}/>Redo</button>
         <button aria-label="Close review" onClick={()=>dialog.current?.close()}><X size={16}/></button>
       </div>
-      <small>Edits persist in a local copy. The original comparison stays unchanged.</small>
+      <div className="review-actions review-download">
+        <small>Edits stay in a local copy. Downloads include current matches without undo history.</small>
+        <button disabled={busy} onClick={()=>run('download')}><Download size={15}/>Download .BinDiff</button>
+      </div>
       {error && <p role="alert">{error}</p>}
       {state && <fieldset disabled={busy}>
         {match && <div className="review-actions">
@@ -91,7 +115,7 @@ export default function Review({result,match,refresh}:Props) {
             choose={value=>{setAddresses({...addresses,[side]:value}); setPreview(undefined)}}/>)}
         </div>
         <div className="review-actions">
-          <small>Manual matches link functions only. They have no paired blocks or instructions.</small>
+          <small>BinDiff matches blocks and instructions within the pair you choose.</small>
           <button disabled={!selected} onClick={()=>run('preview')}>Compare code</button>
           <button disabled={!selected} className="primary" onClick={()=>run('add')}>Add match</button>
         </div>

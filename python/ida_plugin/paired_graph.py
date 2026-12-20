@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from bindiff.binexport import _load_pb2
 
@@ -42,25 +43,37 @@ def _indices(block):
         yield from range(span.begin_index, end)
 
 
+def _address(instructions, index, known):
+    """Resolve an implicit address from the nearest explicit or computed one."""
+    start = index
+    while start > 0 and start not in known and not instructions[start].HasField("address"):
+        start -= 1
+    if start not in known:
+        known[start] = instructions[start].address
+    for i in range(start, index):
+        known[i + 1] = known[i] + len(instructions[i].raw_bytes)
+    return known[index]
+
+
+_index_lock = Lock()
+
+
 @lru_cache(maxsize=2)
-def _index(path, modified, size):
+def _index(path, identity):
     """Keep the current pair warm, invalidate when an export is rewritten."""
     proto = _load_pb2().BinExport2()
     proto.ParseFromString(path.read_bytes())
-    addresses = []
-    address = 0
-    for instruction in proto.instruction:
-        if instruction.HasField("address"):
-            address = instruction.address
-        addresses.append(address)
-        address += len(instruction.raw_bytes)
+    # Most entry instructions have an explicit address. Avoid expanding every
+    # instruction in unrelated functions just to index graph entries.
+    addresses = {}
+    instructions = proto.instruction
     graphs = {}
     for graph in proto.flow_graph:
         entry = proto.basic_block[graph.entry_basic_block_index]
         first = next(_indices(entry), None)
         if first is not None:
-            graphs[addresses[first]] = graph
-    return proto, addresses, graphs
+            graphs[_address(instructions, first, addresses)] = graph
+    return proto, graphs
 
 
 def _render_operand(proto, ids):
@@ -145,7 +158,10 @@ def _line(proto, instruction, address):
 def load_graph(path, entry, expected_hash=None):
     path = Path(path)
     stat = path.stat()
-    proto, addresses, graphs = _index(path, stat.st_mtime_ns, stat.st_size)
+    identity = (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size)
+    # Concurrent browser requests can otherwise parse the same large export twice.
+    with _index_lock:
+        proto, graphs = _index(path, identity)
     if expected_hash is not None:
         actual = proto.meta_information.executable_id.strip().lower()
         if not actual or actual != expected_hash.strip().lower():
@@ -153,9 +169,10 @@ def load_graph(path, entry, expected_hash=None):
     if entry not in graphs:
         raise ValueError(f"No exported flow graph for 0x{entry:X}")
     graph = graphs[entry]
-    blocks, starts = {}, {}
+    blocks, starts, addresses = {}, {}, {}
+    instructions = proto.instruction
     for index in graph.basic_block_index:
-        lines = [_line(proto, proto.instruction[i], addresses[i])
+        lines = [_line(proto, instructions[i], _address(instructions, i, addresses))
                  for i in _indices(proto.basic_block[index])]
         if lines:
             starts[index] = lines[0].address

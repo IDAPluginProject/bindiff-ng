@@ -66,6 +66,14 @@ class FunctionInfo:
         return {"address": self.address, "name": self.name}
 
 
+@dataclass(frozen=True)
+class ComparisonFile:
+    database: Path
+    config_id: Optional[str]
+    cached: bool
+    elapsed_ms: int
+
+
 @dataclass
 class DiffResult:
     """One completed comparison, as the service reports it."""
@@ -172,6 +180,7 @@ class BinDiffService:
         # Injected so the service can be tested without the compiled
         # extension; None means "import bindiff and use the real engine".
         self._engine = engine
+        self.retain_for_review = False
 
         self._pair_locks: Dict[Tuple[str, str], threading.Lock] = {}
         self._locks_guard = threading.Lock()
@@ -230,6 +239,18 @@ class BinDiffService:
         """Compares two uploaded exports, reusing a previous result if there is
         one. Ordered matching options have separate caches. Use `force` to
         re-run an existing comparison."""
+        started = time.monotonic()
+        file = self.compare_file(primary_id, secondary_id, force=force, options=options)
+        result = self._read_result(primary_id, secondary_id, file.database)
+        result.cached = file.cached
+        result.config_id = file.config_id
+        result.elapsed_ms = int((time.monotonic() - started) * 1000)
+        return result
+
+    def compare_file(self, primary_id: str, secondary_id: str, *,
+                     force: bool = False, options: Optional[dict] = None) -> ComparisonFile:
+        """Run or reuse the engine without materializing an extra full match list."""
+
         primary = self.exports.get(primary_id)
         secondary = self.exports.get(secondary_id)
         snapshot = None
@@ -251,10 +272,10 @@ class BinDiffService:
         with self._locks_guard:
             self._in_flight += 1
         try:
-            result = self._diff_locked(primary_id, secondary_id, primary,
-                                       secondary, database, force, started, snapshot)
-            result.config_id = config_id
-            return result
+            cached = self._diff_locked(primary_id, secondary_id, primary, secondary,
+                                       database, force, snapshot)
+            return ComparisonFile(database, config_id, cached,
+                                  int((time.monotonic() - started) * 1000))
         finally:
             with self._locks_guard:
                 self._in_flight -= 1
@@ -266,7 +287,7 @@ class BinDiffService:
             return self._in_flight > 0
 
     def _diff_locked(self, primary_id, secondary_id, primary, secondary,
-                     database, force, started, snapshot) -> DiffResult:
+                     database, force, snapshot) -> bool:
         with self._lock_for((primary_id, secondary_id)):
             cached = database.is_file() and not force
             if not cached:
@@ -281,7 +302,10 @@ class BinDiffService:
                     }
                     return True
 
-                if snapshot is None:
+                if snapshot is None and self.retain_for_review and self._engine is None:
+                    from .refinement import _sessions
+                    code = _sessions.compare(str(primary), str(secondary), str(database), report)
+                elif snapshot is None:
                     code = self._bindiff().diff(str(primary), str(secondary),
                                                 str(database), progress=report)
                 else:
@@ -316,10 +340,7 @@ class BinDiffService:
             else:
                 self._stats["diffs_served_from_cache"] += 1
 
-        result = self._read_result(primary_id, secondary_id, database)
-        result.cached = cached
-        result.elapsed_ms = int((time.monotonic() - started) * 1000)
-        return result
+            return cached
 
     def _read_result(self, primary_id: str, secondary_id: str,
                      database: Path) -> DiffResult:
@@ -573,6 +594,7 @@ def make_server(service: BinDiffService, host: str = "127.0.0.1",
             raise ValueError("Workbench requires a loopback host")
         host = "127.0.0.1"
         from .web_api import WorkbenchRoutes
+        service.retain_for_review = True
         bases = (WorkbenchRoutes, _Handler)
     handler = type("BoundHandler", bases,
                    {"service": service, "timeout": socket_timeout,

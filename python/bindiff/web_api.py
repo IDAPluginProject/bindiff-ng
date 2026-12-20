@@ -17,16 +17,15 @@ def _export_id(value):
 
 
 def _compare(service, primary, secondary, options):
-    result = service.diff(primary, secondary, options=options)
-    from .web_review import reviewed_path, unmatched
+    from .web_review import review_functions, reviewed_path
 
-    source = Path(result.database)
-    path = reviewed_path(source)
-    reviewed = path != source
+    result = service.compare_file(primary, secondary, options=options)
+    path = reviewed_path(result.database)
     with BinDiffDatabase.open(str(path)) as db:
+        metadata = db.metadata()
         rows = db.matches()
-        remaining = (unmatched(service, primary, secondary, rows) if reviewed else
-                     dict(primary=result.unmatched_primary, secondary=result.unmatched_secondary))
+        left = len(review_functions(service.exports.get(primary)).keys() - {m.address_primary for m in rows})
+        right = len(review_functions(service.exports.get(secondary)).keys() - {m.address_secondary for m in rows})
         matches = [
             dict(id=m.id, address_primary=hex(m.address_primary),
                  address_secondary=hex(m.address_secondary),
@@ -38,10 +37,10 @@ def _compare(service, primary, secondary, options):
         ]
     return dict(primary=primary, secondary=secondary, matches=matches,
                 **({'config_id': result.config_id} if result.config_id else {}),
-                similarity=result.similarity, confidence=result.confidence,
+                similarity=metadata.similarity if metadata else 0.0,
+                confidence=metadata.confidence if metadata else 0.0,
                 elapsed_ms=result.elapsed_ms, cached=result.cached,
-                reviewed=reviewed, unmatched_primary=len(remaining["primary"]),
-                unmatched_secondary=len(remaining["secondary"]))
+                reviewed=path != result.database, unmatched_primary=left, unmatched_secondary=right)
 
 
 def _side(graph, changed):
@@ -192,7 +191,8 @@ class WorkbenchRoutes:
                 _validate_export(data)
                 return self._send_json(dict(ok=True, id=self.service.upload(data)))
             if self.path not in ("/api/compare", "/diff", "/api/workspaces", "/api/sync",
-                                  "/api/stats", "/api/calls", "/api/lineage", "/api/review"):
+                                  "/api/stats", "/api/calls", "/api/lineage", "/api/review",
+                                  "/api/download"):
                 return self._error(404, "Unknown route.")
             request = json.loads(self._read_body())
             if not isinstance(request, dict):
@@ -214,6 +214,9 @@ class WorkbenchRoutes:
             path = self.service.database_for(a, b, request.get("config_id"))
             if not path.is_file():
                 return self._error(404, "Comparison missing. Compare the versions first.")
+            if self.path == "/api/download":
+                from .web_download import download_review
+                return download_review(self, path)
             if self.path == "/api/stats":
                 return self._send_json(_runtime(path))
             if self.path == "/api/calls":

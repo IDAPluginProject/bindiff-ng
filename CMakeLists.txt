@@ -151,6 +151,7 @@ set_target_properties(bindiff_version PROPERTIES
 )
 
 # Configuration library
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS bindiff.json)
 file(READ bindiff.json bindiff_BINDIFF_JSON)
 configure_file(config_defaults.h.in config_defaults.h @ONLY)
 

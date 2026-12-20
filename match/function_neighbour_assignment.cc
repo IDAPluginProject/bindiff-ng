@@ -296,10 +296,8 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
     }
   }
   std::vector<FlowGraph*> right;
-  absl::flat_hash_map<FlowGraph*, int> right_index;
   for (FlowGraph* flow_graph : flow_graphs_2) {
     if (IsValidCandidate(flow_graph)) {
-      right_index[flow_graph] = static_cast<int>(right.size());
       right.push_back(flow_graph);
     }
   }
@@ -307,10 +305,18 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
     return false;
   }
 
-  // Sparse candidate graph: a pair is a candidate only when at least one of
-  // their neighbours is already matched to one of the other's. Building it
-  // this way rather than scoring all pairs is what keeps the step affordable;
-  // the dense matrix would be |left| x |right|.
+  // Neighbours is symmetric and deduplicated. Index the current candidates
+  // once instead of sorting a popular callee's entire caller list for every
+  // row that calls it. Keep the index local: subgroups and matches change.
+  absl::flat_hash_map<FlowGraph*, std::vector<int>> columns_by_neighbour;
+  for (int column = 0; column < static_cast<int>(right.size()); ++column) {
+    for (FlowGraph* neighbour :
+         Neighbours(context.secondary_call_graph_, right[column])) {
+      if (neighbour->GetFixedPoint()) {
+        columns_by_neighbour[neighbour].push_back(column);
+      }
+    }
+  }
   absl::flat_hash_map<int, absl::flat_hash_map<int, double>> agreements;
   for (int row = 0; row < static_cast<int>(left.size()); ++row) {
     // std::map rather than absl::flat_hash_map<int, int>: BinExport also
@@ -324,13 +330,10 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
       if (!counterpart) {
         continue;
       }
-      // Every unmatched neighbour of the counterpart is a candidate, and this
-      // agreement is one vote for it.
-      for (FlowGraph* candidate :
-           Neighbours(context.secondary_call_graph_, counterpart)) {
-        auto found = right_index.find(candidate);
-        if (found != right_index.end()) {
-          ++shared[found->second];
+      auto found = columns_by_neighbour.find(counterpart);
+      if (found != columns_by_neighbour.end()) {
+        for (int column : found->second) {
+          ++shared[column];
         }
       }
     }

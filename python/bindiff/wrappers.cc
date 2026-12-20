@@ -16,8 +16,11 @@
 
 #include <algorithm>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <utility>
 
+#include "third_party/zynamics/bindiff/change_classifier.h"
 #include "third_party/zynamics/bindiff/database_writer.h"
 #include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/sidecar.h"
@@ -26,6 +29,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/absl/cleanup/cleanup.h"
 #include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/strings/str_cat.h"
 #include "third_party/zynamics/bindiff/comment.h"
@@ -38,22 +42,49 @@ namespace security::bindiff {
 using ::security::bindiff::python::ConnectOrThrow;
 using ::security::bindiff::python::ThrowingStatement;
 
+namespace {
+
+// Indexes flow graphs by entry point address. FlowGraphs is a std::set ordered
+// by address, so a linear scan per lookup would be quadratic over the whole
+// match list.
+absl::flat_hash_map<Address, FlowGraph*> IndexByEntryPoint(
+    const FlowGraphs& flow_graphs) {
+  absl::flat_hash_map<Address, FlowGraph*> index;
+  index.reserve(flow_graphs.size());
+  for (FlowGraph* flow_graph : flow_graphs) {
+    index[flow_graph->GetEntryPointAddress()] = flow_graph;
+  }
+  return index;
+}
+
+}  // namespace
+
+struct RefinementGraphs {
+  std::mutex mutex;
+  Instruction::Cache cache;
+  FlowGraphs graphs1, graphs2;
+  CallGraph calls1, calls2;
+  ScopedCleanup cleanup{&graphs1, &graphs2, &cache};
+  absl::flat_hash_map<Address, FlowGraph*> index1, index2;
+};
+
 // Simple diff function that runs BinDiff on two files
 int DiffBinaries(const std::string& primary_path,
                  const std::string& secondary_path,
                  const std::string& output_database,
-                 DiffProgressFn progress, void* user_data) {
+                 DiffProgressFn progress, void* user_data,
+                 std::shared_ptr<RefinementGraphs>* retain) {
   try {
     // Setup variables for diff operation
     const MatchingSteps call_graph_steps = GetDefaultMatchingSteps();
     const MatchingStepsFlowGraph basic_block_steps =
         GetDefaultMatchingStepsBasicBlock();
-    Instruction::Cache instruction_cache;
-    FlowGraphs flow_graphs1;
-    FlowGraphs flow_graphs2;
-    CallGraph call_graph1;
-    CallGraph call_graph2;
-    ScopedCleanup cleanup(&flow_graphs1, &flow_graphs2, &instruction_cache);
+    auto graphs = std::make_shared<RefinementGraphs>();
+    auto& instruction_cache = graphs->cache;
+    auto& flow_graphs1 = graphs->graphs1;
+    auto& flow_graphs2 = graphs->graphs2;
+    auto& call_graph1 = graphs->calls1;
+    auto& call_graph2 = graphs->calls2;
 
     // Read primary binary
     auto status = Read(primary_path, &call_graph1, &flow_graphs1,
@@ -80,6 +111,22 @@ int DiffBinaries(const std::string& primary_path,
     auto features2 = LoadSidecar(secondary_path, call_graph2.GetExeHash());
     if (!features2.ok()) {
       return -6;
+    }
+
+    // Edge matching mutates block flags. Preserve the loader's loop flags
+    // for subsequent manual edits, before any propagation takes place.
+    std::vector<uint32_t> flags;
+    auto visit = [&](auto action) {
+      for (auto* side : {&flow_graphs1, &flow_graphs2}) {
+        for (auto* graph : *side) action(*graph);
+      }
+    };
+    if (retain) {
+      visit([&](FlowGraph& graph) {
+        for (auto [it, end] = boost::vertices(graph.GetGraph()); it != end; ++it) {
+          flags.push_back(graph.GetFlags(*it));
+        }
+      });
     }
 
     // Perform diff
@@ -114,28 +161,137 @@ int DiffBinaries(const std::string& primary_path,
       return -4;
     }
 
+    if (retain) {
+      auto flag = flags.begin();
+      visit([&](FlowGraph& graph) {
+        graph.ResetMatches();
+        for (auto [it, end] = boost::vertices(graph.GetGraph()); it != end; ++it) {
+          graph.SetFlags(*it, *flag++);
+        }
+      });
+      graphs->index1 = IndexByEntryPoint(flow_graphs1);
+      graphs->index2 = IndexByEntryPoint(flow_graphs2);
+      *retain = graphs;
+    }
     return 0;  // Success
   } catch (...) {
     return -99;  // Unknown error
   }
 }
 
-namespace {
-
-// Indexes flow graphs by entry point address. FlowGraphs is a std::set ordered
-// by address, so a linear scan per lookup would be quadratic over the whole
-// match list.
-absl::flat_hash_map<Address, FlowGraph*> IndexByEntryPoint(
-    const FlowGraphs& flow_graphs) {
-  absl::flat_hash_map<Address, FlowGraph*> index;
-  index.reserve(flow_graphs.size());
-  for (FlowGraph* flow_graph : flow_graphs) {
-    index[flow_graph->GetEntryPointAddress()] = flow_graph;
-  }
-  return index;
+std::shared_ptr<RefinementGraphs> LoadRefinementGraphs(
+    const std::string& primary_path, const std::string& secondary_path) {
+  auto graphs = std::make_shared<RefinementGraphs>();
+  python::ThrowIfError(Read(primary_path, &graphs->calls1, &graphs->graphs1,
+                            nullptr, &graphs->cache),
+                       "reading primary BinExport");
+  python::ThrowIfError(Read(secondary_path, &graphs->calls2, &graphs->graphs2,
+                            nullptr, &graphs->cache),
+                       "reading secondary BinExport");
+  graphs->index1 = IndexByEntryPoint(graphs->graphs1);
+  graphs->index2 = IndexByEntryPoint(graphs->graphs2);
+  return graphs;
 }
 
-}  // namespace
+RefinedMatch RefineMatch(
+    RefinementGraphs& graphs, uint64_t primary_address, uint64_t secondary_address,
+    const std::vector<std::pair<uint64_t, uint64_t>>& existing,
+    const std::vector<std::string>& algorithms) {
+  std::lock_guard<std::mutex> lock(graphs.mutex);
+  FixedPoints points;
+  // A failed seed can leave earlier pairs installed. Detach every pointer
+  // before its owning fixed point goes out of scope, even on exceptions.
+  absl::Cleanup reset_points([&] {
+    for (const auto& point : points) {
+      point.GetPrimary()->SetFixedPoint(nullptr);
+      point.GetSecondary()->SetFixedPoint(nullptr);
+    }
+  });
+  MatchingContext context(graphs.calls1, graphs.calls2, graphs.graphs1,
+                          graphs.graphs2, points);
+  const auto& index1 = graphs.index1;
+  const auto& index2 = graphs.index2;
+  auto seed = [&](uint64_t a, uint64_t b) -> FixedPoint& {
+    auto left = index1.find(a);
+    auto right = index2.find(b);
+    if (left == index1.end() || right == index2.end()) {
+      throw std::invalid_argument("Function missing from BinExport");
+    }
+    auto [it, added] = context.AddFixedPoint(
+        left->second, right->second, MatchingStep::kFunctionManualName);
+    if (!added) {
+      throw std::invalid_argument("Function is already matched");
+    }
+    return const_cast<FixedPoint&>(*it);
+  };
+  for (const auto& [a, b] : existing) {
+    seed(a, b);
+  }
+  FixedPoint& point = seed(primary_address, secondary_address);
+  auto* primary = point.GetPrimary();
+  auto* secondary = point.GetSecondary();
+  if (!primary->GetBasicBlockCount() || !secondary->GetBasicBlockCount()) {
+    throw std::invalid_argument("Selected function has no flow graph");
+  }
+
+  // DatabaseWriter records the configured order, followed by the implicit
+  // propagation and manual entries. Only the configured steps run here.
+  const auto available = GetDefaultMatchingStepsBasicBlock();
+  MatchingStepsFlowGraph steps;
+  for (const auto& name : algorithms) {
+    if (name == MatchingStepFlowGraph::kBasicBlockPropagationName ||
+        name == MatchingStepFlowGraph::kBasicBlockManualName) {
+      continue;
+    }
+    auto it = std::find_if(available.begin(), available.end(),
+                           [&](const auto* step) { return step->name() == name; });
+    if (it == available.end()) {
+      throw std::invalid_argument("Unknown block matching step: " + name);
+    }
+    steps.push_back(*it);
+  }
+  if (steps.empty()) {
+    throw std::invalid_argument("No block matching steps available");
+  }
+  // Only the selected pair undergoes block matching. Edge steps also OR
+  // flags into vertices that already contain loop information from Read().
+  std::vector<uint32_t> flags;
+  for (auto* graph : {primary, secondary}) {
+    for (auto [it, end] = boost::vertices(graph->GetGraph()); it != end; ++it) {
+      flags.push_back(graph->GetFlags(*it));
+    }
+  }
+  absl::Cleanup reset_blocks([&] {
+    auto flag = flags.begin();
+    for (auto* graph : {primary, secondary}) {
+      graph->ResetMatches();
+      for (auto [it, end] = boost::vertices(graph->GetGraph()); it != end; ++it) {
+        graph->SetFlags(*it, *flag++);
+      }
+    }
+  });
+  FindFixedPointsBasicBlock(&point, &context, steps);
+
+  Counts counts;
+  Histogram histogram;
+  GetCountsAndHistogram({primary}, {secondary}, {point}, &histogram, &counts);
+  ClassifyChanges(&point);
+  RefinedMatch result;
+  result.similarity = GetSimilarityScore(*primary, *secondary, histogram, counts);
+  result.flags = point.GetFlags();
+  result.edges = counts[Counts::kFlowGraphEdgeMatchesLibrary] +
+                 counts[Counts::kFlowGraphEdgeMatchesNonLibrary];
+  for (const auto& block : point.GetBasicBlockFixedPoints()) {
+    RefinedBlock row{primary->GetAddress(block.GetPrimaryVertex()),
+                     secondary->GetAddress(block.GetSecondaryVertex()),
+                     block.GetMatchingStep(), {}};
+    for (const auto& [a, b] : block.GetInstructionMatches()) {
+      row.instructions.emplace_back(a->GetAddress(), b->GetAddress());
+    }
+    result.blocks.push_back(std::move(row));
+  }
+  return result;
+}
 
 int IncrementalDiff(const std::string& primary_path,
                     const std::string& secondary_path,

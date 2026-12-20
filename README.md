@@ -92,7 +92,9 @@ On an open comparison, expand **Call graph** branches, trace **Lineage**
 through adjacent workspace versions, or sort **Runtime stats** to find costly
 matching steps. **Review & unmatched** lets you compare candidate disassembly
 and edit matches with persistent undo and redo. Review edits live in a local
-copy. The original engine result and the IDB stay unchanged.
+copy. Adding a pair runs native block and instruction matching within it.
+Choose **Download .BinDiff** to reopen the reviewed matches in IDA.
+The original engine result and the IDB stay unchanged.
 
 See the [feature checklist and browser test commands](web/README.md) for
 the current scope, including which operations still require IDA.

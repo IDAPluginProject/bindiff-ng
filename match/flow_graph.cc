@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <initializer_list>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -53,6 +54,53 @@ double GetConfidenceFromConfig(const std::string& name) {
                    });
   return found != algorithms.end() ? found->confidence()
                                    : -1.0 /* Not found/commented out */;
+}
+
+// No recursive tie-breaking or repeated propagation for bodies admitted by
+// the larger defaults. Index each side once, marking ambiguous hashes even
+// when one occurrence already belongs to a manually matched block.
+auto UniqueBlockHashes(const FlowGraph& graph) {
+  std::map<uint32_t, FlowGraph::Vertex> hashes;
+  for (auto [it, end] = boost::vertices(graph.GetGraph()); it != end; ++it) {
+    const auto hash = graph.GetHash(*it);
+    if (!hash || graph.GetInstructionCount(*it) < 4) continue;
+    auto [entry, inserted] = hashes.emplace(hash, *it);
+    if (!inserted)
+      entry->second = boost::graph_traits<FlowGraph::Graph>::null_vertex();
+  }
+  return hashes;
+}
+
+void MatchLargeBodies(FixedPoint& pair, MatchingContext& context,
+                      const MatchingStepsFlowGraph& steps) {
+  static const MatchingStepHashBasicBlock hash_step(4);
+  const auto enabled = std::find_if(steps.begin(), steps.end(), [](auto* step) {
+    return step->name() == hash_step.name();
+  });
+  if (enabled == steps.end()) return;
+  MatchingTimer<>::Scope timer(context.timer_, hash_step.name());
+  const auto primary = UniqueBlockHashes(*pair.GetPrimary());
+  const auto secondary = UniqueBlockHashes(*pair.GetSecondary());
+  for (const auto& [hash, a] : primary) {
+    if (a == boost::graph_traits<FlowGraph::Graph>::null_vertex()) continue;
+    const auto found = secondary.find(hash);
+    if (found == secondary.end() ||
+        found->second == boost::graph_traits<FlowGraph::Graph>::null_vertex())
+      continue;
+    const auto b = found->second;
+    const auto left = pair.GetPrimary()->GetInstructions(a);
+    const auto right = pair.GetSecondary()->GetInstructions(b);
+    // Equal mnemonic sequences take the linear common-prefix path in
+    // ComputeLcs. A hash collision must never trigger a quadratic comparison.
+    if (std::equal(left.first, left.second, right.first, right.second,
+                   [](const Instruction& x, const Instruction& y) {
+                     return x.GetPrime() == y.GetPrime();
+                   }) &&
+        pair.Add(a, b, hash_step.name()) !=
+            pair.GetBasicBlockFixedPoints().end()) {
+      context.timer_.RecordMatch();
+    }
+  }
 }
 
 // Special matching step of last resort. Single unmatched parents/children of
@@ -105,6 +153,10 @@ void FindFixedPointsBasicBlock(FixedPoint* fixed_point,
                                const MatchingStepsFlowGraph& default_steps) {
   FlowGraph* primary = fixed_point->GetPrimary();
   FlowGraph* secondary = fixed_point->GetSecondary();
+  if (primary->UseBoundedMatching() || secondary->UseBoundedMatching()) {
+    MatchLargeBodies(*fixed_point, *context, default_steps);
+    return;
+  }
   VertexSet vertices1;
   VertexSet vertices2;
   for (MatchingStepsFlowGraph matching_steps_for_current_level = default_steps;

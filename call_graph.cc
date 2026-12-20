@@ -74,19 +74,16 @@ void CallGraph::Reset() {
 }
 
 void CallGraph::Init() {
+  // CSR groups edges by source. Stamp targets with the last caller so even
+  // interleaved repeated calls take one pass through a high-degree vertex.
+  std::vector<Vertex> last_caller(boost::num_vertices(graph_), kInvalidVertex);
   for (auto [it, end] = boost::edges(graph_); it != end; ++it) {
-    if (IsDuplicate(*it)) {
-      continue;
-    }
-
     const Vertex source = boost::source(*it, graph_);
-    const Vertex target = boost::target(*it, graph_);
-    for (auto [edge_it, edge_end] = boost::out_edges(source, graph_);
-         edge_it != edge_end; ++edge_it) {
-      if (*edge_it != *it && boost::target(*edge_it, graph_) == target) {
-        SetDuplicate(*edge_it, true);
-      }
+    Vertex& previous = last_caller[boost::target(*it, graph_)];
+    if (previous == source) {
+      SetDuplicate(*it, true);
     }
+    previous = source;
   }
 
   CalculateTopology();
@@ -152,7 +149,7 @@ absl::Status CallGraph::Read(const BinExport2& proto,
 
   const auto& call_graph = proto.call_graph();
   std::vector<VertexInfo> temp_vertices(call_graph.vertex_size());
-  std::vector<Address> temp_addresses(call_graph.vertex_size());
+  std::vector<Vertex> canonical(call_graph.vertex_size());
   Address last_address = 0;
   for (int i = 0; i < call_graph.vertex_size(); ++i) {
     const auto& proto_vertex = call_graph.vertex(i);
@@ -164,9 +161,10 @@ absl::Status CallGraph::Read(const BinExport2& proto,
           "Call graph nodes not sorted: ", FormatAddress(vertex.address_),
           " >= ", FormatAddress(last_address)));
     }
+    // Preserve lower_bound semantics for vertices sharing an address.
+    canonical[i] = i > 0 && vertex.address_ == last_address ? canonical[i - 1] : i;
     last_address = vertex.address_;
 
-    temp_addresses[i] = vertex.address_;
     if (proto_vertex.has_mangled_name()) {
       vertex.name_ = proto_vertex.mangled_name();
       if (!IsAddressDerivedName(vertex.name_) &&
@@ -207,17 +205,7 @@ absl::Status CallGraph::Read(const BinExport2& proto,
           absl::StrCat("Call graph edge target_vertex_index ", target_index,
                        " out of range"));
     }
-    const Address source_address = call_graph.vertex(source_index).address();
-    const Address target_address = call_graph.vertex(target_index).address();
-    const auto source = std::lower_bound(temp_addresses.begin(),
-                                         temp_addresses.end(), source_address);
-    const auto target = std::lower_bound(temp_addresses.begin(),
-                                         temp_addresses.end(), target_address);
-    if (source != temp_addresses.end() && target != temp_addresses.end() &&
-        *source == source_address && *target == target_address) {
-      edges.push_back(std::make_pair(source - temp_addresses.begin(),
-                                     target - temp_addresses.begin()));
-    }
+    edges.emplace_back(canonical[source_index], canonical[target_index]);
   }
 
   Graph temp_graph(boost::edges_are_unsorted_multi_pass, edges.begin(),

@@ -7,6 +7,8 @@ Cython implementation for BinDiff core types.
 
 import json
 from libcpp.string cimport string
+from libcpp.memory cimport shared_ptr
+from cython.operator cimport dereference
 from libc.stdint cimport uint64_t
 from libcpp.pair cimport pair
 from libcpp.vector cimport vector
@@ -44,8 +46,10 @@ def set_config(config: dict) -> None:
 
     "flow_graph_limits" accepts "max_basic_blocks", "max_edges", and
     "max_instructions". Counts >= the limit discard the body. Zero or omitted
-    values use 5000, 5000, and 10000 respectively. Set limits before loading
-    inputs; changing them cannot restore a body already discarded.
+    values use 8192, 12288, and 32768 respectively. With the default limits,
+    bodies reaching 5000 blocks, 5000 edges, or 10000 instructions use bounded
+    block matching. Set limits before loading inputs, since changing them
+    cannot restore a body already discarded.
 
     Enabling, disabling and reordering steps take effect on the next diff.
     Changing a step's *confidence* does not: those values are read when the
@@ -230,7 +234,7 @@ cdef int _progress_trampoline(int step_index, int step_count,
 
 
 def diff(primary_path: str, secondary_path: str, output_path: str,
-         progress=None) -> int:
+         progress=None, *, _review=None) -> int:
     """
     Diff two binary files and save results to a database.
 
@@ -278,16 +282,57 @@ def diff(primary_path: str, secondary_path: str, output_path: str,
 
     # Release the GIL for the duration: this is the long pole, and holding it
     # would block every other Python thread in the process (in IDA, the UI).
+    cdef shared_ptr[core_types.RefinementGraphs] retained
+    cdef shared_ptr[core_types.RefinementGraphs]* output = NULL
+    cdef _Refinement session
+    if _review is not None:
+        output = &retained
     with nogil:
         result = core_types.DiffBinaries(c_primary, c_secondary, c_output,
-                                         fn, user)
+                                         fn, user, output)
 
     # Raised here rather than swallowed: an exception in the callback cancelled
     # the diff, and returning a success code for a run the caller aborted by
     # accident would be a lie.
     if state is not None and state.error is not None:
         raise state.error
+    if result == 0 and _review is not None:
+        session = _Refinement.__new__(_Refinement)
+        session.graphs = retained
+        _review.append(session)
     return result
+
+
+def refine_match(str primary_path, str secondary_path,
+                 uint64_t primary_address, uint64_t secondary_address,
+                 existing, algorithms):
+    """Run block and instruction matching for one fixed function pair."""
+    return _Refinement(primary_path, secondary_path).refine(
+        primary_address, secondary_address, existing, algorithms)
+
+
+cdef class _Refinement:
+    cdef shared_ptr[core_types.RefinementGraphs] graphs
+
+    def __init__(self, str primary_path, str secondary_path):
+        cdef string primary = primary_path.encode('utf-8')
+        cdef string secondary = secondary_path.encode('utf-8')
+        with nogil:
+            self.graphs = core_types.LoadRefinementGraphs(primary, secondary)
+
+    def refine(self, uint64_t primary_address, uint64_t secondary_address,
+               existing, algorithms):
+        if self.graphs.get() == NULL:
+            raise ValueError("Missing refinement graphs")
+        cdef vector[pair[uint64_t, uint64_t]] seeds = existing
+        cdef vector[string] steps = [name.encode('utf-8') for name in algorithms]
+        cdef core_types.CRefinedMatch result
+        with nogil:
+            result = core_types.RefineMatch(dereference(self.graphs), primary_address,
+                                            secondary_address, seeds, steps)
+        return result.similarity, result.flags, result.edges, [
+            (block.primary, block.secondary, block.algorithm.decode('utf-8'),
+             block.instructions) for block in result.blocks]
 
 
 def incremental_diff(primary_path: str, secondary_path: str,

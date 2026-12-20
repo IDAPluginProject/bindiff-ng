@@ -470,3 +470,4 @@ jobs:
                   "$py" web/calls_smoke.py --executable "$chrome"
                   "$py" web/lineage_smoke.py --executable "$chrome"
                   "$py" web/review_smoke.py --executable "$chrome"
+                  "$py" web/download_smoke.py --executable "$chrome"

@@ -141,6 +141,8 @@ class FlowGraph {
   Graph& GetGraph();
   const Graph& GetGraph() const;
   size_t GetBasicBlockCount() const;
+  // Bodies retained beyond the historical defaults use bounded block matching.
+  bool UseBoundedMatching() const { return use_bounded_matching_; }
 
   // Returns the number of loops in the graph. A loop is defined as a back edge
   // by Lengauer Tarjan (http://goo.gl/GEIMB).
@@ -409,6 +411,7 @@ class FlowGraph {
   uint64_t byte_hash_ = 1;
   uint32_t string_references_ = 1;
   bool position_independent_ = false;
+  bool use_bounded_matching_ = false;
   // True only for imported AArch64 code with whole words for every instruction.
   bool has_complete_instruction_bytes_ = false;
   // The original block covers exactly three consecutive words, and any

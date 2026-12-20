@@ -27,8 +27,17 @@ This package provides **two main components**:
 ## Large function bodies
 
 The engine discards a function body when its basic-block, edge, or instruction
-count reaches an exclusive limit. Defaults are 5,000 blocks, 5,000 edges, and
-10,000 instructions. Configure these before loading inputs or starting a diff:
+count reaches an exclusive limit. Defaults are 8,192 blocks, 12,288 edges, and
+32,768 instructions. The limits apply independently to each body.
+
+At the defaults, if either body reaches 5,000 blocks, 5,000 edges, or
+10,000 instructions, the pair takes a bounded path. Only the four-instruction
+minimum block hash step runs, and only when enabled. It accepts a nonzero
+hash unique among eligible blocks on both sides with the same sequence of
+instruction primes. This omits recursive matching and ambiguous blocks, so
+expect partial coverage. An explicit nondefault limit requests ordinary
+matching for that dimension up to the specified cap. Other dimensions still
+apply. Set limits before loading inputs or starting a diff.
 
 ```python
 import bindiff
@@ -37,8 +46,8 @@ bindiff.set_config({"flow_graph_limits": {"max_instructions": 20000}})
 bindiff.diff("primary.BinExport", "secondary.BinExport", "matches.BinDiff")
 ```
 
-This admits a 13,003-instruction body provided it is also below the block and
-edge limits. `max_basic_blocks` and `max_edges` can be set in the same object.
+This lowers the instruction cap to 20,000 and allows ordinary matching of a
+13,003-instruction body below the default bounded block and edge thresholds. `max_basic_blocks` and `max_edges` can be set in the same object.
 Zero or omitted values keep the defaults; negative values are invalid.
 `bindiff.reset_config()` restores defaults. The same `flow_graph_limits` object
 is accepted in `bindiff.json` by the native engine.

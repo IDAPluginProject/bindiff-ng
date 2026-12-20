@@ -29,11 +29,28 @@
   measurement was unavailable.
 - **Review & unmatched** lets you confirm or remove the selected pair. Pick
   an unmatched function on each side and use **Compare code** to inspect
-  their disassembly before adding a pair. Manual additions have no inferred
-  instruction or basic-block matches. Edits and undo history live alongside
+  their disassembly before adding a pair. Adding a pair holds the two functions fixed while the
+  native matcher finds basic blocks and instructions using the original
+  exports and the comparison’s block matching profile. Edits and undo history live alongside
   the cached comparison. A new edit after undo replaces the redo branch.
   A forced engine rerun starts a new history. The original scores and IDB
   stay unchanged.
+
+  A fresh comparison with the built-in settings keeps both graphs available
+  for the first manual addition. A cached comparison with no resident graphs
+  or a custom profile loads both exports on the first addition. Further
+  additions reuse the graphs and seed them from the latest pairs. The service
+  holds one pair at a time and releases it after five idle minutes or when
+  another pair or matching profile is used for refinement. A custom profile
+  runs in a separate worker. On large inputs the retained graphs can occupy
+  several GiB.
+
+- **Download .BinDiff** in the review dialog saves a standalone SQLite
+  snapshot. Open the primary IDB in IDA and choose **BinDiff → Open result**.
+  The snapshot includes current pairs and their block and instruction matches.
+  Browser undo history stays local. The overall scores describe the engine run.
+  Keep the original BinExports for disassembly views. The result does not embed
+  the input files or write names and comments to IDA.
 
 ## Building and reviewing updates
 
@@ -71,7 +88,7 @@ Run from the repository root with Python Playwright installed. Pass
 - `python web/smoke.py` compares real Insider exports, changes the matcher
   profile, checks paired graphs and reopens the cached comparison.
 - `python web/workspaces_smoke.py` saves three versions and restarts the server
-  before comparing in reverse order. The macOS wheel build runs these and the following three native tests
+  before comparing in reverse order. The macOS wheel build runs these and the following four native tests
   against the installed wheel.
 - `python web/calls_smoke.py` exercises call expansion and navigation with
   a simulated IDA client.
@@ -79,5 +96,11 @@ Run from the repository root with Python Playwright installed. Pass
   distinct metadata to verify a four-entry trace and a deliberate gap.
 - `python web/review_smoke.py` verifies candidate previews and persisted
   undo/redo across browser reloads.
+- `python web/download_smoke.py` checks the downloaded comparison. With
+  `--ida /path/to/ida` it opens a disposable copy of the Insider IDB,
+  invokes the plugin load action and checks every block and instruction pair
+  of the manually re-added function against the reference database.
 - `python web/ida_smoke.py --ida /path/to/ida` additionally requires a licensed
   IDA 9 GUI. It runs against a disposable fixture locally.
+
+See [large comparison benchmarks](BENCHMARKS.md) for timings and reproduction commands.

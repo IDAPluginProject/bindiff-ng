@@ -41,7 +41,7 @@ def lineage_request(service, body):
         i = anchor + direction
         while 0 <= i < len(rows):
             left, right = sorted((i, i - direction))
-            result = service.diff(rows[left]["id"], rows[right]["id"], options=options)
+            result = service.compare_file(rows[left]["id"], rows[right]["id"], options=options)
             with BinDiffDatabase.open(str(reviewed_path(Path(result.database)))) as db:
                 link = db.find_match(primary=address) if direction > 0 else db.find_match(secondary=address)
             if link is None:

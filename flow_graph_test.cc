@@ -29,6 +29,8 @@
 #include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/instruction.h"
+#include "third_party/zynamics/bindiff/match/context.h"
+#include "third_party/zynamics/bindiff/match/flow_graph.h"
 #include "third_party/zynamics/bindiff/test_util.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
 
@@ -211,7 +213,7 @@ class FlowGraphLimitsTest : public ::testing::Test {
     config::Proto() = *loaded;
   }
 
-  void ExpectBody(int instructions, int blocks, int expected_blocks) {
+  BinExport2 Body(int instructions, int blocks) {
     BinExport2 proto;
     proto.add_mnemonic()->set_name("nop");
     proto.mutable_call_graph()->add_vertex()->set_address(0x1000);
@@ -235,15 +237,19 @@ class FlowGraphLimitsTest : public ::testing::Test {
         edge->set_type(BinExport2::FlowGraph::Edge::UNCONDITIONAL);
       }
     }
+    return proto;
+  }
+
+  void ExpectBody(int instructions, int blocks, int expected_blocks) {
+    auto proto = Body(instructions, blocks);
+    const auto* graph = &proto.flow_graph(0);
     CallGraph call_graph;
     ASSERT_TRUE(call_graph.Read(proto, "limits.BinExport").ok());
     Instruction::Cache cache;
     auto loaded = FlowGraph::FromProto(proto, *graph, call_graph, cache);
     ASSERT_TRUE(loaded.ok()) << loaded.status();
     EXPECT_EQ(expected_blocks, (*loaded)->GetBasicBlockCount());
-    if (expected_blocks) {
-      EXPECT_EQ(instructions, (*loaded)->GetInstructionCount());
-    }
+    EXPECT_EQ(expected_blocks ? instructions : 0, (*loaded)->GetInstructionCount());
   }
 
  private:
@@ -253,11 +259,51 @@ class FlowGraphLimitsTest : public ::testing::Test {
 TEST_F(FlowGraphLimitsTest, DefaultsAndRaisedInstructionLimit) {
   Configure("{}");
   ExpectBody(9999, 1, 1);
+  ExpectBody(10000, 1, 1);
+  ExpectBody(32767, 1, 1);
+  ExpectBody(32768, 1, 0);
+  Configure(R"({"flow_graph_limits":{"max_instructions":10000}})");
   ExpectBody(10000, 1, 0);
-  ExpectBody(13003, 1, 0);
   Configure(R"({"flow_graph_limits":{"max_instructions":20000}})");
   ExpectBody(13003, 1, 1);
   ExpectBody(20000, 1, 0);
+}
+
+TEST_F(FlowGraphLimitsTest, LargeBodyMatchingRespectsLimitsAndEnabledSteps) {
+  const auto proto = Body(13003, 3);
+  const auto match = [&](int limit, bool enable_hash, int expected) {
+    config::Proto() = config::Defaults();
+    config::Proto().mutable_flow_graph_limits()->set_max_instructions(limit);
+    CallGraph left, right;
+    ASSERT_TRUE(left.Read(proto, "left.BinExport").ok());
+    ASSERT_TRUE(right.Read(proto, "right.BinExport").ok());
+    Instruction::Cache cache;
+    auto a = FlowGraph::FromProto(proto, proto.flow_graph(0), left, cache);
+    auto b = FlowGraph::FromProto(proto, proto.flow_graph(0), right, cache);
+    ASSERT_TRUE(a.ok() && b.ok());
+    ASSERT_EQ((*a)->GetBasicBlockCount(), 3);
+    FlowGraphs primary{a->get()}, secondary{b->get()};
+    FixedPoints points;
+    MatchingContext context(left, right, primary, secondary, points);
+    FixedPoint pair(a->get(), b->get(), "function: manual");
+    auto steps = GetDefaultMatchingStepsBasicBlock();
+    if (!enable_hash) {
+      steps.remove_if([](const auto* step) {
+        return step->name() ==
+               "basicBlock: hash matching (4 instructions minimum)";
+      });
+    }
+    FindFixedPointsBasicBlock(&pair, &context, steps);
+    const auto& matches = pair.GetBasicBlockFixedPoints();
+    ASSERT_EQ(matches.size(), expected);
+    if (expected == 1) {
+      EXPECT_EQ(matches.begin()->GetPrimaryVertex(), 2);
+      EXPECT_EQ(matches.begin()->GetInstructionMatches().size(), 13001);
+    }
+  };
+  match(32768, true, 1);
+  match(0, false, 0);
+  match(20000, true, 3);  // An explicit override still runs normal matching.
 }
 
 TEST_F(FlowGraphLimitsTest, BlockAndEdgeBoundaries) {
@@ -273,8 +319,8 @@ TEST_F(FlowGraphLimitsTest, BlockAndEdgeBoundaries) {
 
 TEST_F(FlowGraphLimitsTest, ZeroUsesDefaults) {
   Configure(R"({"flow_graph_limits":{"max_instructions":0}})");
-  ExpectBody(9999, 1, 1);
-  ExpectBody(10000, 1, 0);
+  ExpectBody(32767, 1, 1);
+  ExpectBody(32768, 1, 0);
 }
 
 TEST_F(FlowGraphLimitsTest, ExplicitZeroOverridesEarlierConfig) {
@@ -283,7 +329,8 @@ TEST_F(FlowGraphLimitsTest, ExplicitZeroOverridesEarlierConfig) {
       R"({"flow_graph_limits":{"max_instructions":0}})");
   ASSERT_TRUE(user.ok()) << user.status();
   config::MergeInto(*user, config::Proto());
-  ExpectBody(13003, 1, 0);
+  ExpectBody(20000, 1, 1);
+  ExpectBody(32768, 1, 0);
 }
 
 using ::absl_testing::IsOk;

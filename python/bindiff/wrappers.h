@@ -16,6 +16,7 @@
 #define PYTHON_BINDIFF_WRAPPERS_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -82,12 +83,41 @@ using DiffProgressFn = int (*)(int step_index, int step_count,
                                uint64_t fixed_points,
                                void* absl_nullable user_data);
 
+struct RefinementGraphs;
+
 // High-level functions for Python bindings
 int DiffBinaries(const std::string& primary_path,
                  const std::string& secondary_path,
                  const std::string& output_database,
                  DiffProgressFn absl_nullable progress = nullptr,
-                 void* absl_nullable user_data = nullptr);
+                 void* absl_nullable user_data = nullptr,
+                 std::shared_ptr<RefinementGraphs>* absl_nullable retain = nullptr);
+
+struct RefinedBlock {
+  uint64_t primary;
+  uint64_t secondary;
+  std::string algorithm;
+  std::vector<std::pair<uint64_t, uint64_t>> instructions;
+};
+
+struct RefinedMatch {
+  double similarity;
+  int flags;
+  int edges;
+  std::vector<RefinedBlock> blocks;
+};
+
+// Parsed inputs and address indices. The owner releases both graphs together.
+std::shared_ptr<RefinementGraphs> LoadRefinementGraphs(
+    const std::string& primary_path, const std::string& secondary_path);
+
+// Hold the selected pair fixed. Other matches supply context for call
+// references and change classification, without rerunning function matching.
+RefinedMatch RefineMatch(
+    RefinementGraphs& graphs,
+    uint64_t primary_address, uint64_t secondary_address,
+    const std::vector<std::pair<uint64_t, uint64_t>>& existing,
+    const std::vector<std::string>& algorithms);
 
 // Re-runs matching over the functions an existing diff left unmatched.
 //

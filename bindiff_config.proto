@@ -24,10 +24,10 @@ message Config {
 
   message FlowGraphLimits {
     // Exclusive limits: a body with a count >= its limit is discarded.
-    // Zero or omitted values use the historical defaults, not unlimited size.
-    optional uint32 max_basic_blocks = 1;  // Default: 5000
-    optional uint32 max_edges = 2;         // Default: 5000
-    optional uint32 max_instructions = 3;  // Default: 10000
+    // Zero or omitted values use the compiled defaults, not unlimited size.
+    optional uint32 max_basic_blocks = 1;  // Default: 8192
+    optional uint32 max_edges = 2;         // Default: 12288
+    optional uint32 max_instructions = 3;  // Default: 32768
   }
   FlowGraphLimits flow_graph_limits = 14;
 

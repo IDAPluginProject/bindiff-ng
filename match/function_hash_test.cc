@@ -28,6 +28,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_neighbour_assignment.h"
 #include "third_party/zynamics/bindiff/test_util.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
@@ -90,6 +91,47 @@ class FunctionHashTest : public ::testing::Test {
 
   Instruction::Cache cache_;
 };
+
+TEST_F(FunctionHashTest, NeighbourVotesFollowNewMatchesInBothDirections) {
+  auto make_binary = [&](Address base) {
+    return DiffBinaryBuilder()
+        .AddFunctions({MakeFunction(base, "a", 1, "candidate"),
+                       MakeFunction(base + 0x100, "b", 2, "candidate"),
+                       MakeFunction(base + 0x200, "candidate", 3, "helper"),
+                       MakeFunction(base + 0x300, "helper", 4)})
+        .Build(cache_);
+  };
+  auto primary = make_binary(0x1000);
+  auto secondary = make_binary(0x5000);
+  FixedPoints points;
+  MatchingContext context(primary->call_graph, secondary->call_graph,
+                          primary->flow_graphs, secondary->flow_graphs, points);
+  auto seed = [&](CallGraph::Vertex index) {
+    return context.AddFixedPoint(primary->call_graph.GetFlowGraph(index),
+                                 secondary->call_graph.GetFlowGraph(index),
+                                 MatchingStep::kFunctionManualName).second;
+  };
+  MatchingStepCallGraphNeighbourAssignment step;
+  auto assign = [&] {
+    MatchingSteps steps = {&step};
+    MatchingStepsFlowGraph blocks;
+    return step.FindFixedPoints(nullptr, nullptr, primary->flow_graphs,
+                                secondary->flow_graphs, context, steps, blocks);
+  };
+  ASSERT_TRUE(seed(0));
+  ASSERT_TRUE(seed(1));
+  EXPECT_FALSE(assign());
+  ASSERT_TRUE(seed(3));
+  EXPECT_TRUE(assign());
+  EXPECT_EQ(primary->call_graph.GetFlowGraph(CallGraph::Vertex{2})->GetFixedPoint(),
+            secondary->call_graph.GetFlowGraph(CallGraph::Vertex{2})->GetFixedPoint());
+  EXPECT_EQ(points.size(), 4);
+  for (auto* binary : {primary.get(), secondary.get()}) {
+    for (auto* graph : binary->flow_graphs) {
+      graph->ResetMatches();
+    }
+  }
+}
 
 TEST_F(FunctionHashTest, MatchesSingleBasicBlockWhenPositionIndependent) {
   auto primary = DiffBinaryBuilder()

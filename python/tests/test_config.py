@@ -35,8 +35,8 @@ def test_config_reports_real_matching_steps(bindiff_module):
 
 
 def test_graph_limits_patch_and_reset(bindiff_module):
-    expected = dict(max_basic_blocks=5000, max_edges=5000,
-                    max_instructions=10000)
+    expected = dict(max_basic_blocks=8192, max_edges=12288,
+                    max_instructions=32768)
     assert bindiff_module.get_default_config()["flow_graph_limits"] == expected
     bindiff_module.set_config({"flow_graph_limits": {"max_instructions": 20000}})
     assert bindiff_module.get_config()["flow_graph_limits"] == {
@@ -85,6 +85,47 @@ def test_graph_limit_changes_the_body_written_by_diff(bindiff_module, tmp_path):
         assert bindiff_module.diff(str(source), str(source), str(output)) == 0
         with sqlite3.connect(output) as db:
             assert db.execute("SELECT COUNT(*) FROM instruction").fetchone()[0] == expected
+
+
+def test_default_large_body_keeps_only_unique_matching_blocks(
+        bindiff_module, tmp_path):
+    from bindiff._pb.binexport2_pb2 import BinExport2
+
+    proto = BinExport2()
+    proto.meta_information.executable_name = "large"
+    proto.meta_information.architecture_name = "x86-64"
+    proto.call_graph.vertex.add(address=0x1000, mangled_name="large")
+    proto.mnemonic.add(name="nop")
+    proto.mnemonic.add(name="ret")
+    graph = proto.flow_graph.add(entry_basic_block_index=0)
+    # A repeated block and two unique blocks. Make one unique hash agree
+    # across inputs despite conflicting instruction sequences.
+    for length in (5000, 5000, 5, 6):
+        start = len(proto.instruction)
+        for i in range(start, start + length):
+            proto.instruction.add(address=0x1000 + i, raw_bytes=b"\x90",
+                                  mnemonic_index=0)
+        graph.basic_block_index.append(len(proto.basic_block))
+        proto.basic_block.add().instruction_index.add(
+            begin_index=start, end_index=start + length)
+    left, right = tmp_path / "left.BinExport", tmp_path / "right.BinExport"
+    left.write_bytes(proto.SerializeToString())
+    proto.instruction[-1].mnemonic_index = 1
+    right.write_bytes(proto.SerializeToString())
+
+    for limit, expected in [(0, 10011), (10000, 0)]:
+        bindiff_module.set_config({"flow_graph_limits": {
+            "max_instructions": limit,
+        }})
+        output = tmp_path / f"large-{limit}.BinDiff"
+        assert bindiff_module.diff(str(left), str(right), str(output)) == 0
+        with sqlite3.connect(output) as db:
+            assert db.execute(
+                "SELECT instructions + libinstructions FROM file"
+            ).fetchall() == [(expected,), (expected,)]
+            blocks = db.execute("SELECT address1, address2 FROM basicblock")
+            only = 0x1000 + 10000
+            assert blocks.fetchall() == ([(only, only)] if expected else [])
 
 
 def test_the_shipped_sidecar_features_are_enabled(bindiff_module):
