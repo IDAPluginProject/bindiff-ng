@@ -31,8 +31,8 @@ a plausible match into a misleading name.
 
 ## Get started
 
-- **For the released workbench**, install `bindiff-plugin-v8.5.1.zip` from
-  [v8.5.1](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.5.1)
+- **For the released workbench**, install `bindiff-plugin-v8.6.0.zip` from
+  [v8.6.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.6.0)
   with IDA's plugin manager or [build from source](#build-from-source).
   The release also provides CPython 3.10+ wheels for standalone use and
   platform-specific BinExport plugins.
@@ -344,7 +344,7 @@ with TemporaryDirectory() as directory:
             print(count, algorithm)
 ```
 
-With the 8.5.1 defaults, the example finds 105 matches, including 66 by
+With the 8.6.0 defaults, the example finds 105 matches, including 66 by
 name hash and 18 by address sequence. For a build pipeline, keep the
 database as an artifact and compare the breakdown across releases. A sudden
 increase in positional matches is a reason to inspect a sample before
@@ -352,7 +352,7 @@ transferring names.
 
 ### Choose matching steps and measure them headlessly
 
-Install the [8.5.1 wheel](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.5.1)
+Install the [8.6.0 wheel](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.6.0)
 for your platform and run this from the repository root. The bundled exports
 need no IDA installation. Each worker gets its own configuration, so you can
 compare presets without changing your IDA settings or calling `set_config`.
@@ -413,7 +413,7 @@ result for later review, write `output` outside the temporary directory.
 
 ### Control subgroup forwarding
 
-Install the 8.5.1 wheel or [build the extension](#python-bindings-and-ida-plugin)
+Install the 8.6.0 wheel or [build the extension](#python-bindings-and-ida-plugin)
 and use `PYTHONPATH=python`. Run this example from the repository root. It passes unmatched groups of callers or callees
 to address sequence without enabling code similarity.
 
