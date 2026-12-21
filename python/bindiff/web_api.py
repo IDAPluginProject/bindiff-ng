@@ -224,8 +224,8 @@ class WorkbenchRoutes:
             if not path.is_file():
                 return self._error(404, "Comparison missing. Compare the versions first.")
             if self.path == "/api/lumina":
-                from .web_lumina import inspect_primary
-                return self._send_json(inspect_primary(path, request.get("match")))
+                from .web_lumina import inspect_extensions
+                return self._send_json(inspect_extensions(self.service, path, request))
             if self.path == "/api/download":
                 from .web_download import download_review
                 return download_review(self, path)

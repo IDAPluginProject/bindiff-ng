@@ -67,20 +67,67 @@ def test_lumina_requires_primary_start(monkeypatch):
     assert _native_key(100) == "78" * 16
 
 
-def test_local_lookup_is_review_only(monkeypatch):
+def test_lumina_persistent_review(monkeypatch):
     import sys
-    from types import SimpleNamespace
-    from ida_plugin.inspector import _lookup_message
+    from unittest.mock import Mock
+    import pytest
+    from ida_plugin import lumina_review as review
 
-    local = SimpleNamespace(lookup=lambda key: {"name": None})
-    monkeypatch.setitem(sys.modules, "bindiff.lumina", local)
-    assert "No local name" in _lookup_message("key")
-    local.lookup = lambda key: {"name": "sum_squares"}
-    message = _lookup_message("key")
-    assert "sum_squares" in message and "Review only" in message
+    node = Mock()
+    node.getblob.side_effect = lambda *_: getattr(node, "data", None)
+    node.data = None
 
-    def offline(key):
-        raise ValueError("offline")
+    def save(data, *_):
+        node.data = data
+        return True
 
-    local.lookup = offline
-    assert "offline" in _lookup_message("key")
+    node.setblob.side_effect = save
+    monkeypatch.setitem(sys.modules, "ida_netnode", Mock(netnode=lambda *_: node))
+    local = dict(name="before", comment="", type="")
+    monkeypatch.setattr(review, "read", lambda _: local.copy())
+    monkeypatch.setattr(review, "write", lambda _, field, value: local.update({field: value}))
+    for field in local:
+        original = local[field]
+        review.review(42, "key", (field, original, "proposal"))
+        assert local[field] == "proposal"
+        with pytest.raises(ValueError, match="key changed"):
+            review.review(42, "other")
+        local[field] = "local edit"
+        with pytest.raises(ValueError, match="Local edits"):
+            review.review(42, "key")
+        local[field] = "proposal"
+        review.review(42, "key")
+        assert local[field] == original
+    node.setblob.side_effect = None
+    node.setblob.return_value = False
+    with pytest.raises(IOError):
+        review.review(42, "key", ("name", "before", "replacement"))
+    assert local["name"] == "before"
+
+
+def test_failed_refresh_preserves_guard(monkeypatch):
+    import pytest
+    from ida_plugin import lumina_review
+    from ida_plugin.inspector import _refresh_preview
+
+    local = {}
+    _refresh_preview(local, {"name": "shown"}, {"candidates": []})
+    edited = {"name": "later edit"}
+    with pytest.raises(ValueError, match="offline"):
+        _refresh_preview(local, edited, ValueError("offline"))
+    monkeypatch.setattr(lumina_review, "read", lambda _: edited)
+    with pytest.raises(ValueError, match="Local edits"):
+        lumina_review.change(42, "name", local["name"], "replacement")
+
+
+def test_post_write_read_failure_rolls_back(monkeypatch):
+    import pytest
+    from unittest.mock import Mock
+    from ida_plugin import lumina_review
+
+    state = {"name": "before"}
+    monkeypatch.setattr(lumina_review, "read", Mock(side_effect=[state.copy(), IOError("read failed")]))
+    monkeypatch.setattr(lumina_review, "write", lambda _, field, value: state.update({field: value}))
+    with pytest.raises(IOError, match="read failed"):
+        lumina_review.change(42, "name", "before", "changed")
+    assert state == {"name": "before"}

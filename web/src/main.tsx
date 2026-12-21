@@ -1,3 +1,4 @@
+import LuminaLookup from './Lumina'
 import Calls from './Calls'
 import Lineage from './Lineage'
 import Runtime from './Runtime'
@@ -223,29 +224,6 @@ function Decisions({evidence:e}:{evidence:Evidence}) {
   </>
 }
 
-function LuminaLookup({result, match}: {result:Result; match:number}) {
-  const [busy, setBusy] = useState(false)
-  const [status, setStatus] = useState('')
-  async function lookup() {
-    setBusy(true)
-    setStatus('')
-    try {
-      const {primary, secondary, config_id} = result
-      const hit = await request<{key:string; name:string|null}>('/api/lumina', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({primary, secondary, config_id, match})
-      })
-      setStatus((hit.name || 'No local name') + ' · ' + hit.key + ' · Metadata only')
-    } catch(e) { setStatus(message(e)) }
-    finally { setBusy(false) }
-  }
-  return <p>
-    <button type="button" disabled={busy} onClick={lookup}>
-      {busy ? 'Looking up…' : 'Look up primary in Dazhbog'}
-    </button> <span role="status">{status || 'Local · read only'}</span>
-  </p>
-}
-
 function Detail({result, match:m}: {result:Result; match:Match}) {
   const [graph, setGraph] = useState<DetailGraph>()
   const [error, setError] = useState('')
@@ -272,7 +250,7 @@ function Detail({result, match:m}: {result:Result; match:Match}) {
       </div>}
       {graph?.evidence && <details className="inspector">
         <summary>Match inspector · {graph.evidence.blocks.length} block algorithms</summary>
-        <LuminaLookup key={JSON.stringify([result.primary,result.secondary,result.config_id,m.id])} result={result} match={m.id}/>
+        <LuminaLookup key={JSON.stringify([result.primary,result.secondary,result.config_id,m.id])} result={result} match={m}/>
         {!m.ambiguity && <p>No assignment ambiguity recorded.</p>}
         {graph.evidence.review.map(reason => <p key={reason}><b>Review</b> · {reason}</p>)}
         <Decisions key={m.id} evidence={graph.evidence}/>

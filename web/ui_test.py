@@ -9,6 +9,7 @@ ASSETS = Path(__file__).resolve().parents[1] / "python/bindiff/web"
 
 def exercise(page):
     errors = []
+    local = dict(review="pending", revision=0, overlay={})
     page.on("pageerror", lambda error: errors.append(str(error)))
     matches = [dict(id=i, name_primary=f"left_{i}", name_secondary=f"right_{i}",
                     address_primary=hex(2**60+i), address_secondary=hex(2**61+i),
@@ -44,7 +45,24 @@ def exercise(page):
                                              pairs=[["0x1", "0x1"], ["0x2", "0x2"]]))
         if path == "api/lumina":
             assert request.request.post_data_json["match"] == 499
-            return request.fulfill(json=dict(key="a" * 32, name="local_example"))
+            body = request.request.post_data_json
+            action = body["action"]
+            assert body["address"] == hex(2**60 + 499)
+            if action == "review":
+                local["review"] = body["decision"]
+            if action in ("import", "undo"):
+                assert body["revision"] == local["revision"]
+                if action == "import":
+                    assert body["selected"] == ["name"]
+                local["revision"] += 1
+                local["overlay"] = {"name": "local_example"} if action == "import" else {}
+            candidates = [dict(id=i, source="Browser", binary="build", address=hex(i),
+                               fields=dict(name=name), confidence=.7, evidence=["shape"],
+                               lineage=["older", "newer"], review=local["review"])
+                          for i, name in enumerate(["local_example", "other_example"], 1)]
+            return request.fulfill(json=dict(key="a" * 32, ambiguous=True, candidates=candidates,
+                                             overlay=local["overlay"], revision=local["revision"],
+                                             can_undo=bool(local["overlay"])))
         if path == "api/sync":
             body = request.request.post_data_json
             if "match" in body:
@@ -81,8 +99,22 @@ def exercise(page):
     expect(page.locator(".cfg-node.changed")).to_have_count(4)
     expect(page.locator(".cfg-node").first).to_contain_text("nop")
     page.locator(".inspector summary").click()
-    page.get_by_role("button", name="Look up primary in Dazhbog").click()
+    page.get_by_role("button", name="Find local metadata").click()
     expect(page.locator(".inspector")).to_contain_text("local_example")
+    panel = page.locator(".lumina")
+    expect(panel).to_contain_text("Ambiguous")
+    expect(panel).to_contain_text("older · newer")
+    panel.get_by_label("Metadata candidate").select_option("1")
+    expect(panel.locator("label").first).to_contain_text("other_example")
+    panel.get_by_label("Metadata candidate").select_option("0")
+    panel.get_by_label("Import name").check()
+    expect(panel.get_by_text("Import selected")).to_be_disabled()
+    panel.get_by_text("Accept", exact=True).click()
+    expect(panel).to_contain_text("accepted")
+    panel.get_by_label("Import name").check()
+    panel.get_by_text("Import selected").click()
+    panel.get_by_text("Undo import").click()
+    expect(panel.get_by_text("Undo import")).to_have_count(0)
     expect(page.locator(".inspector tbody")).to_contain_text("Block hash 499")
     for value in ("3 agreeing neighbours · assignment score 3.5", "7 agreeing neighbours · assignment score 7.3375", "Dice score 0.71", "Observations", "Lost assignment", "Secondary", "int()",
                   "confirm", "trace limit", "8.6"):

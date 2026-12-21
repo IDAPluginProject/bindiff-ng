@@ -6,21 +6,13 @@ from pathlib import Path
 import re
 
 from .database import BinDiffDatabase
-from .lumina import lookup
 from .web_review import reviewed_path
 
 
-def inspect_primary(path, match):
+def _primary_key(digest, address):
     directory = os.environ.get("BINDIFF_LUMINA_KEYS")
     if not directory:
         raise ValueError("Set BINDIFF_LUMINA_KEYS to the local IDA key directory before starting the workbench.")
-    if type(match) is not int or not 0 < match < 2**63:
-        raise ValueError("Invalid match ID.")
-    with BinDiffDatabase.open(str(reviewed_path(path))) as db:
-        row = db.match_by_id(match)
-        if row is None:
-            raise FileNotFoundError
-        digest = (db.files()[0].hash or "").lower()
     if not re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{64})", digest) or not int(digest, 16):
         raise ValueError("Primary input has no usable fingerprint.")
     source = Path(directory) / (digest + ".json")
@@ -33,7 +25,45 @@ def inspect_primary(path, match):
         raise ValueError(f"Missing IDA key map or metadata for {digest}.json.") from exc
     except (json.JSONDecodeError, UnicodeError) as exc:
         raise ValueError("Invalid local IDA key map.") from exc
-    key = keys.get(hex(row.address_primary)) if isinstance(keys, dict) else None
+    key = keys.get(hex(address)) if isinstance(keys, dict) else None
     if not key:
         raise ValueError("No native IDA key for this primary function. Check the image base.")
-    return lookup(key)
+    return key
+
+
+def inspect_extensions(service, path, body):
+    from ida_plugin.paired_graph import load_graph
+    from .lumina import context, exchange
+
+    match = body.get("match")
+    action = body.get("action")
+    if action not in ("lookup", "publish", "review", "import", "undo"):
+        raise ValueError("Invalid metadata action.")
+    if type(match) is not int or not 0 < match < 2**63:
+        raise ValueError("Invalid match ID.")
+    with BinDiffDatabase.open(str(reviewed_path(path))) as db:
+        row = db.match_by_id(match)
+        if row is None:
+            raise FileNotFoundError
+        digest = (db.files()[0].hash or "").lower()
+        if body.get("address") != hex(row.address_primary):
+            raise ValueError("Match changed. Refresh the comparison.")
+        graph = load_graph(service.exports.get(body["primary"]), row.address_primary, digest or None)
+        key = None
+        warning = ""
+        try:
+            key = _primary_key(digest, row.address_primary)
+        except ValueError as exc:
+            warning = str(exc)
+        ctx = context(db, match, key, graph)
+    request = {**ctx, "action": action}
+    if action == "publish":
+        request.update(source="Browser", fields=body.get("fields"))
+    elif action == "review":
+        request.update(candidate=body.get("candidate"), decision=body.get("decision"))
+    elif action == "import":
+        request.update(candidate=body.get("candidate"), selected=body.get("selected"),
+                       revision=body.get("revision"))
+    elif action == "undo":
+        request.update(revision=body.get("revision"))
+    return dict(exchange(request), key=key, warning=warning)

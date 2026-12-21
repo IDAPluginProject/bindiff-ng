@@ -130,3 +130,9 @@ h2 { font-size:15px; font-weight:600; overflow-wrap:anywhere }
 .evidence-rows { margin:10px 0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
 .evidence-rows div { padding:4px 0; border-bottom:1px solid var(--edge) }
 .evidence-rows button { margin-top:5px; font-size:12px; padding:3px 8px }
+.lumina { display:block; padding:10px; min-width:0; margin:10px 0; border:1px solid var(--edge); border-radius:6px; overflow-wrap:anywhere }
+.lumina legend { font-weight:600 }
+.lumina label,.lumina select,.lumina textarea { display:block; max-width:100%; margin:6px 0 }
+.lumina textarea { width:100%; font:inherit; color:inherit; background:transparent }
+.lumina button { margin:3px 5px 3px 0 }
+.lumina details { margin-top:8px }

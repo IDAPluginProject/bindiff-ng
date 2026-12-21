@@ -241,6 +241,15 @@ At the 0.50 similarity floor in this example, 34 names qualify. **Review the
 The [plugin guide](python/ida_plugin/README.md) covers search syntax, the
 session history and the GUI test harness.
 
+## Local Lumina library
+
+Start the [Python metadata service](docs/lumina-roundtrip.md) with
+`python -m bindiff.lumina_server`. In either match inspector, look up
+candidates by native Lumina key, control-flow fingerprint or previous
+comparisons. Inspect the source match, review conflicting versions and
+choose which names, function types and comments to import. IDA writes
+to the active IDB. The browser keeps its own reversible overlay.
+
 ## Matching quality
 
 The fork adds two sources of evidence to the [default matching order](bindiff.json).

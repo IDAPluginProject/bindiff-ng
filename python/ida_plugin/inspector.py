@@ -87,15 +87,13 @@ def _native_key(address):
     return key.hex()
 
 
-def _lookup_message(key):
-    try:
-        from bindiff.lumina import lookup
-        name = lookup(key)["name"]
-    except (ImportError, ValueError) as exc:
-        return f"Dazhbog unavailable · {exc}"
-    if not name:
-        return f"No local name for {key}"
-    return f"Local name · {name}\nPrimary key · {key}\nReview only. A shared key can identify multiple functions."
+def _refresh_preview(local, snapshot, response):
+    """Keep the displayed values as the import guard if the request failed."""
+    if isinstance(response, Exception):
+        raise response
+    candidates = response["candidates"]
+    local.update(snapshot)
+    return candidates
 
 
 if IDA_AVAILABLE:
@@ -119,46 +117,161 @@ if IDA_AVAILABLE:
                           if differs)
         return letters if letters else "nothing"
 
-    def _lumina_panel(address):
+    def _lumina_panel(controller, match_id, address):
         from queue import SimpleQueue
         from threading import Thread
+        from ida_plugin import lumina_review
 
+        db = controller.database
         panel = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        button = QtWidgets.QPushButton("Look up primary in local Dazhbog")
-        button.setToolTip("Send only the current IDB function key to localhost. No changes are applied.")
-        layout.addWidget(button)
-        result = QtWidgets.QLabel()
-        result.setTextFormat(getattr(QtCore.Qt, "TextFormat", QtCore.Qt).PlainText)
-        result.setWordWrap(True)
-        result.hide()
-        layout.addWidget(result)
-        # The timer belongs to this selection. A late response cannot
-        # update another pair or touch a destroyed inspector.
+
+        def controls():
+            row = QtWidgets.QHBoxLayout()
+            layout.addLayout(row)
+            return row
+
+        def button(row, label, callback):
+            item = QtWidgets.QPushButton(label)
+            item.clicked.connect(lambda checked=False: callback())
+            row.addWidget(item)
+            return item
+
+        top = controls()
+        button(top, "Find Lumina candidates", lambda: query("lookup"))
+        publish = button(top, "Publish to local library", lambda: query("publish"))
+        publish.setToolTip("Share this primary function’s name, stored type and repeatable comment locally.")
+        button(top, "Undo import", lambda: modify(True))
+        choices = QtWidgets.QComboBox()
+        layout.addWidget(choices)
+        preview = QtWidgets.QPlainTextEdit()
+        preview.setReadOnly(True)
+        preview.setMaximumHeight(140)
+        layout.addWidget(preview)
+        actions = controls()
+        for label, decision in (("Accept", "accepted"), ("Reject", "rejected"), ("Reset", "pending")):
+            button(actions, label, lambda d=decision: query("review", d))
+        fields = QtWidgets.QComboBox()
+        fields.addItems(["name", "type", "comment"])
+        actions.addWidget(fields)
+        apply = button(actions, "Import selected field", lambda: modify(False))
+        status = QtWidgets.QLabel()
+        status.setTextFormat(getattr(QtCore.Qt, "TextFormat", QtCore.Qt).PlainText)
+        status.setWordWrap(True)
+        layout.addWidget(status)
         responses = SimpleQueue()
         timer = QtCore.QTimer(panel)
+        local = {}
+        loaded_key = None
+
+        def identity():
+            import ida_nalt
+            if controller.database is not db or db is None:
+                raise ValueError("Reopen this match.")
+            digest = db.files()[0].hash.lower()
+            if not digest or digest not in ((ida_nalt.retrieve_input_file_sha256() or b"").hex(),
+                                            (ida_nalt.retrieve_input_file_md5() or b"").hex()):
+                raise ValueError("Open the original primary IDB.")
+            key = _native_key(address)
+            if loaded_key and loaded_key != key:
+                raise ValueError("Function changed. Reopen this match.")
+            return key
+
+        def render():
+            candidate = choices.currentData()
+            choices.setVisible(bool(candidate))
+            preview.setVisible(bool(candidate))
+            for i in range(actions.count()):
+                actions.itemAt(i).widget().setVisible(bool(candidate))
+            if not candidate:
+                return
+            field = fields.currentText()
+            value = candidate["fields"].get(field)
+            apply.setEnabled(bool(value and value != local[field] and candidate["review"] == "accepted"))
+            preview.setPlainText(
+                f'{candidate["source"]} · {candidate["binary"]} @ {candidate["address"]}\n'
+                f'Evidence · {", ".join(candidate["evidence"])}\n'
+                f'Lineage · {" · ".join(candidate["lineage"]) or "Unknown"}\n'
+                f'Current {field} · {local[field] or "—"}\nProposed {field} · {value or "—"}')
+
+        def modify(undo):
+            try:
+                key = identity()
+                selection = None
+                if not undo:
+                    item = choices.currentData()
+                    if item["review"] != "accepted":
+                        raise ValueError("Accept this candidate first.")
+                    field = fields.currentText()
+                    selection = field, local[field], item["fields"][field]
+                changed = lumina_review.review(address, key, selection)
+                local.update(lumina_review.read(address))
+                render()
+                status.setText(("Restored " if undo else "Imported ") + changed)
+            except Exception as exc:
+                status.setText(str(exc))
 
         def poll():
-            if not responses.empty():
-                timer.stop()
-                result.setText(responses.get())
-                button.setEnabled(True)
-
-        def query():
-            result.show()
-            try:
-                key = _native_key(address)
-            except Exception as exc:
-                result.setText(f"Lumina key unavailable · {exc}")
+            if responses.empty():
                 return
-            result.setText("Looking up local metadata…")
-            button.setEnabled(False)
-            Thread(target=lambda: responses.put(_lookup_message(key)), daemon=True).start()
+            timer.stop()
+            panel.setEnabled(True)
+            result, selected, snapshot = responses.get()
+            try:
+                candidates = _refresh_preview(local, snapshot, result)
+            except Exception as exc:
+                status.setText(str(exc))
+                return
+            choices.clear()
+            for i, c in enumerate(candidates):
+                label = c["fields"].get("name") or c["address"]
+                score = "unavailable" if c["confidence"] is None else f'{c["confidence"]:.1%}'
+                choices.addItem(f'{label} · {c["source"]} · source confidence {score} · {c["review"]}', c)
+                if c["id"] == selected:
+                    choices.setCurrentIndex(i)
+            render()
+            status.setText(f'{choices.count()} candidates' + (" · Ambiguous" if result["ambiguous"] else ""))
+
+        def query(action, decision=None):
+            nonlocal loaded_key
+            try:
+                from bindiff.lumina import context, exchange
+                from ida_plugin.paired_graph import load_graph
+                loaded_key = identity()
+                snapshot = lumina_review.read(address)
+                graph = None
+                path = controller.resolve_binexports()[0]
+                if path:
+                    try:
+                        graph = load_graph(path, address, db.files()[0].hash)
+                    except (OSError, ValueError):
+                        pass
+                body = dict(context(db, match_id, loaded_key, graph), action=action)
+                if action == "publish":
+                    body.update(source="IDA", fields=dict(snapshot))
+                elif action == "review":
+                    body.update(candidate=choices.currentData()["id"], decision=decision)
+            except Exception as exc:
+                status.setText(str(exc))
+                return
+            status.setText("Contacting the local library…")
+            panel.setEnabled(False)
+
+            def fetch():
+                try:
+                    result = exchange(body)
+                except Exception as exc:
+                    result = exc
+                responses.put((result, body.get("candidate"), snapshot))
+
+            Thread(target=fetch, daemon=True).start()
             timer.start(50)
 
         timer.timeout.connect(poll)
-        button.clicked.connect(query)
+        fields.currentIndexChanged.connect(render)
+        choices.currentIndexChanged.connect(render)
+        render()
         return panel
 
     def _evidence_panel(database, match_id, ambiguity):
@@ -360,7 +473,7 @@ if IDA_AVAILABLE:
             self._layout.addWidget(caveat)
             self._layout.addWidget(_evidence_panel(
                 self._session.controller.database, match_id, row.ambiguity))
-            self._layout.addWidget(_lumina_panel(row.address_primary))
+            self._layout.addWidget(_lumina_panel(self._session.controller, match_id, row.address_primary))
 
             self._layout.addWidget(
                 self._heading(f"Changed · {_changed_letters(view.changed)}"))

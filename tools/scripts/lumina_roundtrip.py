@@ -1,6 +1,6 @@
-"""Probe local Dazhbog from two fresh IDA 9.4 profiles on macOS.
+"""Probe local Python service from two fresh IDA 9.4 profiles on macOS.
 
-Start an isolated, forwarding-disabled Dazhbog on 127.0.0.1:31234 first.
+Start the Python Lumina service on 127.0.0.1:31244 first.
 Run python3 tools/scripts/lumina_roundtrip.py. Only generated toy code is used.
 """
 import json
@@ -66,7 +66,7 @@ def child():
 def run(mode, marker):
     ida = "/Applications/IDA Professional 9.4.app/Contents/MacOS/ida"
     policy = ('(version 1)(allow default)(deny network-outbound)'
-              '(allow network-outbound (remote ip "localhost:31234"))')
+              '(allow network-outbound (remote ip "localhost:31244"))')
     with tempfile.TemporaryDirectory() as folder:
         d = Path(folder)
         shutil.copy(Path.home()/'.idapro/ida.reg', d)
@@ -75,7 +75,7 @@ def run(mode, marker):
         env = dict(os.environ, IDAUSR=folder, LUMINA_TLS="false",
                    ROUNDTRIP_MODE=mode, ROUNDTRIP_MARKER=marker)
         with (d/'out').open('w') as log:
-            p = subprocess.run(['sandbox-exec','-p',policy,ida,"-Olumina:host=127.0.0.1:port=31234",'-A','-c','-L'+folder+'/log',
+            p = subprocess.run(['sandbox-exec','-p',policy,ida,"-Olumina:host=127.0.0.1:port=31244",'-A','-c','-L'+folder+'/log',
                                 '-S'+str(Path(__file__).resolve()),folder+'/toy'],
                                cwd=d, env=env, stdout=log, stderr=log, timeout=40)
         if p.returncode or not (d/'probe.json').exists():

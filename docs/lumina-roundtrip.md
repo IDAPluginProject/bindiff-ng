@@ -1,113 +1,97 @@
-# Local Lumina round trip with IDA 9.4
+# Local Lumina library
 
-This experiment checks whether a name and repeatable function comment survive a
-push from one IDA database and a pull into a fresh database. It uses a tiny
-C function compiled locally. It does not publish benchmark inputs or use a
-public Lumina server.
+BinDiff-NG includes a local Python server backed by SQLite. The native
+adapter implements the IDA 9.4 push and pull operations exercised here.
+It does not implement every Lumina command, remote replication, TLS,
+authentication, or migration of an existing Dazhbog database.
 
-## Start Dazhbog
+## Start the service
 
-Use a fresh working directory and leave the process running in the foreground.
-Cloning and building need access to the repository and Rust dependencies.
-The runtime config below binds both listeners to loopback and defines no
-upstreams. Use this configuration only on a trusted local machine. Both
-listeners use plaintext.
+From the repository root in an environment with the Python package built:
 
 ```sh
-work=$(mktemp -d)
-git clone https://github.com/19h/dazhbog.git "$work/dazhbog"
-cd "$work/dazhbog"
-git checkout --detach e56a1e657223993a159f5a71072067050025b0c5
-cargo build --locked --bin dazhbog
-mkdir "$work/local"
-cd "$work/local"
-cat > config.toml <<'CONFIG'
-engine.data_dir = "data"
-lumina.bind_addr = "127.0.0.1:31234"
-lumina.use_tls = false
-http.bind_addr = "127.0.0.1:31235"
-debug.dump_hello = false
-debug.dump_pull = false
-CONFIG
-../dazhbog/target/debug/dazhbog config.toml
+PYTHONPATH=python python3 -m bindiff.lumina_server
 ```
 
-The database stays under the private working directory. Start with empty
-storage for each trial so an existing version cannot influence selection.
-Stop the foreground process with Ctrl-C after checking the result.
+The default database is `~/.bindiff/lumina.sqlite`. Use `--database PATH`
+to isolate a project. Run on a trusted single-user machine. Both listeners
+are plaintext and accessible to other local processes. Leave the service
+bound to loopback. It has no upstream. Native records contain opaque
+metadata from IDA. Protect the database as you would the original IDB.
 
-## Run the client
+- Port 31244 accepts IDA's binary protocol. For this session set
+  `LUMINA_TLS=false` in the process environment and pass
+  `-Olumina:host=127.0.0.1:port=31244` when launching IDA 9.4.
+  Do not add LUMINA_HOST to ida.cfg.
+- Port 31245 serves the two inspectors. They call the local Python API
+  directly or through the workbench backend. No native Lumina settings
+  are needed to use this feature.
 
-In a second terminal, from the BinDiff-NG checkout on macOS with clang,
-Python 3, sandbox-exec and a configured IDA Professional 9.4 installation,
-run the [probe](../tools/scripts/lumina_roundtrip.py).
+For native interoperability testing, start the service with **a fresh
+database** and run `python3 tools/scripts/lumina_roundtrip.py` on macOS
+with clang, sandbox-exec and configured IDA Professional 9.4. It compiles a
+tiny test program, pushes a random name and repeatable comment, then checks
+both in a separate fresh database. The client profiles are disposable.
+A repeat with a new random marker in the same store would create a conflict.
+The server keeps distinct native payloads and abstains on a conflicting key.
+It never serves an extension suggestion as a native pull. IDA's own pull
+can apply changes independently of the inspectors' review workflow.
 
-```sh
-python3 tools/scripts/lumina_roundtrip.py
-```
+## Review a function
 
-The script starts two batch-mode instances of the IDA GUI executable. Each
-gets a separate temporary IDAUSR with a copy of the local ida.reg, a freshly
-compiled program and a new database. It sets LUMINA_TLS=false and passes
-[the session option](https://docs.hex-rays.com/9.0/user-guide/user-interface/menu-bar/view/lumina-options)
-`-Olumina:host=127.0.0.1:port=31234`. The macOS sandbox limits outbound
-connections from each IDA process to localhost port 31234. The script makes
-no permanent changes to IDA settings.
+1. Open a comparison and select a matched pair. Open the match inspector.
+   Look up candidates for the primary function. Nothing is applied on lookup.
+2. Publish a primary observation explicitly. IDA reads the current name,
+   stored prototype and repeatable comment. In the browser edit the draft
+   before publishing. The service stores the matching algorithm, confidence,
+   input fingerprints, addresses and source. Distinct observations are
+   retained. Repeating an identical publication is idempotent.
+3. Check the evidence and compare fields. Multiple observations are marked
+   ambiguous even if they happen to agree. Source confidence belongs to
+   the published BinDiff match. It is not the likelihood that an import is
+   correct. Native pushes supply a name and key with no source score. Their
+   raw metadata is reserved for native IDA pulls.
+4. Accept or reject a specific candidate for the target function. Only an
+   accepted candidate is eligible for an inspector import. Review state is
+   shared. Imports and undo histories are separate. Changing a review
+   decision does not undo an earlier import.
+5. In IDA, import one field at a time. Undo uses IDB-local history and
+   checks the current value and function key before restoring. Save the
+   IDB to keep the history. In the browser, select one or more fields.
+   The server persists the overlay by binary digest and address. Undo
+   restores its prior state. Refresh after a conflicting edit. This overlay
+   does not rewrite a BinExport, IDB or downloaded BinDiff database.
 
-The first instance renames the generated function and sets its repeatable
-comment to the same random marker. It pushes that one function through
-IDA's native Lumina client. The second instance computes the key independently
-and pulls with automatic application enabled. The script checks the keys,
-returned name, applied name and applied comment.
+### How candidates are found
 
-## Observed result
+The native key comes from IDA. For a structural fingerprint, the inspector
+orders blocks by address and hashes each block's mnemonic sequence plus
+directed edges between block indices. This ignores absolute addresses and
+operands. Common wrappers can share both fingerprints. See the
+[key audit](lumina-audit.md), [held-out tests](lumina-heldout.md) and [27-pair rerun](lumina-extensions-benchmark.md).
 
-On our macOS run, the function was **48 bytes** long. Its Lumina key was
-**16 bytes**, represented by 32 hexadecimal characters.
+Publishing records a comparison edge between two versions of the function.
+Lineage lists connected binary and address pairs in stable order, without
+assuming chronological order. Edges come from published comparisons only.
+A key collision alone never joins two lineages. An incorrect published
+comparison can introduce a bad link, so inspect its provenance. Review
+decisions are per observation and target. They do not remove historical
+edges.
 
-| Phase | Initial name | Operation codes | Final name and repeatable comment |
-| --- | --- | --- | --- |
-| Push | `_sum_squares` | `[1]` | `bd87_daee3a7e06ca` |
-| Pull | `_sum_squares` | `[0]` | `bd87_daee3a7e06ca` |
+### Optional native keys for the browser
 
-Use the key printed by your run. The marker changes each time and the key can
-vary with the architecture and compiler. This was our independent HTTP check.
-
-```sh
-curl --noproxy '*' -fsS http://127.0.0.1:31235/api/function/a88191c1249df6fdd20af9f10b1f38dc
-```
-
-The response contained that exact key in `key_hex`, the marker in `name`
-and the same text in `MDK_FRPTCMT`. The decoder reported no errors. This
-establishes interoperability for the fixture. It does not measure coverage
-across different builds.
-
-## Inspect a local name
-
-Select a matched pair and open **Match inspector**. Use **Look up primary
-in local Dazhbog** in IDA or **Look up primary in Dazhbog** in the web
-workbench. Both use the local HTTP listener at 127.0.0.1 on port 31235.
-Only the selected primary key goes to the listener. No metadata is applied
-and no match scores change. A name alone cannot establish donor uniqueness
-or tell us whether a donor is already matched.
-
-IDA computes the key from the active database on demand. Use the same
-primary database and image base as the comparison. For the browser,
-generate a key map from that database with IDA 9.4 idalib. Name the map
-after the primary input fingerprint as recorded in the BinDiff file.
-For example, from the repository root with a completed comparison:
+Without a key map the browser still searches by structure and lineage.
+To include native keys generate a map from the same primary binary or IDB
+using IDA 9.4 idalib. From the checkout, for example:
 
 ```sh
 export BINDIFF_LUMINA_KEYS="$HOME/.bindiff/lumina-keys"
 mkdir -p "$BINDIFF_LUMINA_KEYS"
-digest=$(sqlite3 -readonly comparison.BinDiff 'SELECT lower(hash) FROM file ORDER BY id LIMIT 1')
+digest=$(sqlite3 -readonly comparison.BinDiff 'SELECT lower(hash) FROM file WHERE id=(SELECT file1 FROM metadata LIMIT 1)')
 python3 tools/scripts/lumina_keys.py primary.i64 "$BINDIFF_LUMINA_KEYS/$digest.json"
 ```
 
 Start the workbench from that shell. Keep the generated .metadata.json
-beside the key map. The server verifies the input hash and looks up the
-exact primary address. Regenerate the map after rebasing or changing IDA
-analysis. A binary fingerprint cannot detect those changes.
-
-See the [key audit](lumina-audit.md) and [held-out results](lumina-heldout.md)
-for why the lookup is advisory.
+beside the key map. The workbench checks the input hash and exact primary
+address. Regenerate the map after rebasing or changing IDA analysis.
+A binary fingerprint cannot detect those changes.

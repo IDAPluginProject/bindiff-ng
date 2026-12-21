@@ -54,3 +54,15 @@ def test_same_basename_exports_remain_distinct(tmp_path):
     primary, secondary = stage_exports(tmp_path, *inputs)
     assert primary.read_text() == "old"
     assert secondary.read_text() == "new"
+
+
+def test_benchmark_matches_inspector_fingerprints():
+    from bindiff.lumina import fingerprint
+    from ida_plugin.paired_graph import load_graph
+    from lumina_shapes import shapes
+
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/insider/insider_gcc.BinExport"
+    result = shapes(fixture)
+    assert result
+    for entry, expected in result.items():
+        assert fingerprint(load_graph(fixture, entry)) == expected
