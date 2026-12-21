@@ -50,3 +50,37 @@ def test_inspector_decisions_separate_scores_from_observations():
                  "Secondary", "128 bytes", "confirm", "8.6", "trace limit"):
         assert item in text
     assert "None" not in text
+
+
+def test_lumina_requires_primary_start(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import pytest
+    from ida_plugin.inspector import _native_key
+
+    monkeypatch.setitem(sys.modules, "ida_funcs", SimpleNamespace(
+        get_func=lambda ea: SimpleNamespace(start_ea=100)))
+    monkeypatch.setitem(sys.modules, "ida_lumina", SimpleNamespace(
+        func_info_t=object, calc_function_metadata=lambda info, ea: (48, b"x" * 16)))
+    with pytest.raises(ValueError, match="No function"):
+        _native_key(101)
+    assert _native_key(100) == "78" * 16
+
+
+def test_local_lookup_is_review_only(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from ida_plugin.inspector import _lookup_message
+
+    local = SimpleNamespace(lookup=lambda key: {"name": None})
+    monkeypatch.setitem(sys.modules, "bindiff.lumina", local)
+    assert "No local name" in _lookup_message("key")
+    local.lookup = lambda key: {"name": "sum_squares"}
+    message = _lookup_message("key")
+    assert "sum_squares" in message and "Review only" in message
+
+    def offline(key):
+        raise ValueError("offline")
+
+    local.lookup = offline
+    assert "offline" in _lookup_message("key")

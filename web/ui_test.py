@@ -42,6 +42,9 @@ def exercise(page):
                                                            history=[["confirm",None]],
                                                            provenance={"engine_version":"8.6", "candidates_truncated":"true"}),
                                              pairs=[["0x1", "0x1"], ["0x2", "0x2"]]))
+        if path == "api/lumina":
+            assert request.request.post_data_json["match"] == 499
+            return request.fulfill(json=dict(key="a" * 32, name="local_example"))
         if path == "api/sync":
             body = request.request.post_data_json
             if "match" in body:
@@ -78,6 +81,8 @@ def exercise(page):
     expect(page.locator(".cfg-node.changed")).to_have_count(4)
     expect(page.locator(".cfg-node").first).to_contain_text("nop")
     page.locator(".inspector summary").click()
+    page.get_by_role("button", name="Look up primary in Dazhbog").click()
+    expect(page.locator(".inspector")).to_contain_text("local_example")
     expect(page.locator(".inspector tbody")).to_contain_text("Block hash 499")
     for value in ("3 agreeing neighbours · assignment score 3.5", "7 agreeing neighbours · assignment score 7.3375", "Dice score 0.71", "Observations", "Lost assignment", "Secondary", "int()",
                   "confirm", "trace limit", "8.6"):
@@ -90,6 +95,7 @@ def exercise(page):
     page.get_by_label("Filter matches").select_option("operands")
     expect(page.locator(".ambiguity")).to_have_count(0)
     page.locator(".inspector summary").click()
+    expect(page.locator(".inspector")).not_to_contain_text("local_example")
     expect(page.locator(".inspector tbody td").first).to_have_text("Block hash 2")
     expect(page.get_by_role("option").filter(has_text="left_2")).to_have_count(1)
     page.get_by_role("button", name="Sync IDA").click()

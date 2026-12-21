@@ -201,7 +201,7 @@ class WorkbenchRoutes:
                 return self._send_json(dict(ok=True, id=self.service.upload(data)))
             if self.path not in ("/api/compare", "/diff", "/api/workspaces", "/api/sync",
                                   "/api/stats", "/api/calls", "/api/lineage", "/api/review",
-                                  "/api/download"):
+                                  "/api/lumina", "/api/download"):
                 return self._error(404, "Unknown route.")
             request = json.loads(self._read_body())
             if not isinstance(request, dict):
@@ -223,6 +223,9 @@ class WorkbenchRoutes:
             path = self.service.database_for(a, b, request.get("config_id"))
             if not path.is_file():
                 return self._error(404, "Comparison missing. Compare the versions first.")
+            if self.path == "/api/lumina":
+                from .web_lumina import inspect_primary
+                return self._send_json(inspect_primary(path, request.get("match")))
             if self.path == "/api/download":
                 from .web_download import download_review
                 return download_review(self, path)

@@ -81,3 +81,33 @@ The response contained that exact key in `key_hex`, the marker in `name`
 and the same text in `MDK_FRPTCMT`. The decoder reported no errors. This
 establishes interoperability for the fixture. It does not measure coverage
 across different builds.
+
+## Inspect a local name
+
+Select a matched pair and open **Match inspector**. Use **Look up primary
+in local Dazhbog** in IDA or **Look up primary in Dazhbog** in the web
+workbench. Both use the local HTTP listener at 127.0.0.1 on port 31235.
+Only the selected primary key goes to the listener. No metadata is applied
+and no match scores change. A name alone cannot establish donor uniqueness
+or tell us whether a donor is already matched.
+
+IDA computes the key from the active database on demand. Use the same
+primary database and image base as the comparison. For the browser,
+generate a key map from that database with IDA 9.4 idalib. Name the map
+after the primary input fingerprint as recorded in the BinDiff file.
+For example, from the repository root with a completed comparison:
+
+```sh
+export BINDIFF_LUMINA_KEYS="$HOME/.bindiff/lumina-keys"
+mkdir -p "$BINDIFF_LUMINA_KEYS"
+digest=$(sqlite3 -readonly comparison.BinDiff 'SELECT lower(hash) FROM file ORDER BY id LIMIT 1')
+python3 tools/scripts/lumina_keys.py primary.i64 "$BINDIFF_LUMINA_KEYS/$digest.json"
+```
+
+Start the workbench from that shell. Keep the generated .metadata.json
+beside the key map. The server verifies the input hash and looks up the
+exact primary address. Regenerate the map after rebasing or changing IDA
+analysis. A binary fingerprint cannot detect those changes.
+
+See the [key audit](lumina-audit.md) and [held-out results](lumina-heldout.md)
+for why the lookup is advisory.

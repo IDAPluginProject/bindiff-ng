@@ -74,6 +74,30 @@ def decision_lines(evidence):
     return lines
 
 
+def _native_key(address):
+    import ida_funcs
+    import ida_lumina
+
+    function = ida_funcs.get_func(address)
+    if function is None or function.start_ea != address:
+        raise ValueError("No function starts at the primary address in this IDB.")
+    size, key = ida_lumina.calc_function_metadata(ida_lumina.func_info_t(), address)
+    if size <= 0 or not key or len(key) != 16:
+        raise ValueError("IDA could not calculate a Lumina key.")
+    return key.hex()
+
+
+def _lookup_message(key):
+    try:
+        from bindiff.lumina import lookup
+        name = lookup(key)["name"]
+    except (ImportError, ValueError) as exc:
+        return f"Dazhbog unavailable · {exc}"
+    if not name:
+        return f"No local name for {key}"
+    return f"Local name · {name}\nPrimary key · {key}\nReview only. A shared key can identify multiple functions."
+
+
 if IDA_AVAILABLE:
     from bindiff.qt_shim import QtCore, QtGui, QtWidgets
     from ida_plugin.panels import _fixed_font_family, tints_for
@@ -94,6 +118,48 @@ if IDA_AVAILABLE:
         letters = "".join(letter for letter, _name, differs in changed
                           if differs)
         return letters if letters else "nothing"
+
+    def _lumina_panel(address):
+        from queue import SimpleQueue
+        from threading import Thread
+
+        panel = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        button = QtWidgets.QPushButton("Look up primary in local Dazhbog")
+        button.setToolTip("Send only the current IDB function key to localhost. No changes are applied.")
+        layout.addWidget(button)
+        result = QtWidgets.QLabel()
+        result.setTextFormat(getattr(QtCore.Qt, "TextFormat", QtCore.Qt).PlainText)
+        result.setWordWrap(True)
+        result.hide()
+        layout.addWidget(result)
+        # The timer belongs to this selection. A late response cannot
+        # update another pair or touch a destroyed inspector.
+        responses = SimpleQueue()
+        timer = QtCore.QTimer(panel)
+
+        def poll():
+            if not responses.empty():
+                timer.stop()
+                result.setText(responses.get())
+                button.setEnabled(True)
+
+        def query():
+            result.show()
+            try:
+                key = _native_key(address)
+            except Exception as exc:
+                result.setText(f"Lumina key unavailable · {exc}")
+                return
+            result.setText("Looking up local metadata…")
+            button.setEnabled(False)
+            Thread(target=lambda: responses.put(_lookup_message(key)), daemon=True).start()
+            timer.start(50)
+
+        timer.timeout.connect(poll)
+        button.clicked.connect(query)
+        return panel
 
     def _evidence_panel(database, match_id, ambiguity):
         # Legacy files lack a functionid index. Never scan on selection.
@@ -294,6 +360,7 @@ if IDA_AVAILABLE:
             self._layout.addWidget(caveat)
             self._layout.addWidget(_evidence_panel(
                 self._session.controller.database, match_id, row.ambiguity))
+            self._layout.addWidget(_lumina_panel(row.address_primary))
 
             self._layout.addWidget(
                 self._heading(f"Changed · {_changed_letters(view.changed)}"))
