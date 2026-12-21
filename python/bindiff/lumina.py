@@ -39,7 +39,9 @@ def context(db, match_id, key, graph=None):
 
 def exchange(body):
     """Use loopback directly, with no redirects or proxy environment."""
-    conn = http.client.HTTPConnection("127.0.0.1", 31245, timeout=5)
+    batch = str(body.get("action")).startswith("bulk_")
+    limit = 64 * 1024**2 if batch else 2**22
+    conn = http.client.HTTPConnection("127.0.0.1", 31245, timeout=30 if batch else 5)
     try:
         conn.request(
             "POST",
@@ -48,8 +50,8 @@ def exchange(body):
             {"Content-Type": "application/json"},
         )
         response = conn.getresponse()
-        data = response.read(2**22 + 1)
-        if len(data) > 2**22:
+        data = response.read(limit + 1)
+        if len(data) > limit:
             raise ValueError("Too many local metadata results.")
         try:
             result = json.loads(data)

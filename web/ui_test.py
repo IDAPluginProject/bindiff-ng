@@ -48,6 +48,20 @@ def exercise(page):
             body = request.request.post_data_json
             action = body["action"]
             assert body["address"] == hex(2**60 + 499)
+            if action.startswith("bulk_"):
+                assert body["selected"] == ["name", "type"]
+                if action == "bulk_preview":
+                    rows = [dict(address=hex(2**60+i), candidate=i, fields=dict(name=f"new_{i}", type="int()"),
+                                 before=dict(name=f"old_{i}")) for i in range(1,52)]
+                    return request.fulfill(json=dict(candidates=[] if local.get("batch") else rows,
+                                                     conflicts=2, batch=local.get("batch"), token="checked"))
+                if action == "bulk_apply":
+                    assert body["token"] == "checked"
+                    local["batch"] = 19
+                else:
+                    assert action == "bulk_undo" and body["batch"] == 19
+                    local["batch"] = None
+                return request.fulfill(json=dict(changed=51))
             if action == "review":
                 local["review"] = body["decision"]
             if action in ("import", "undo"):
@@ -115,6 +129,21 @@ def exercise(page):
     panel.get_by_text("Import selected").click()
     panel.get_by_text("Undo import").click()
     expect(panel.get_by_text("Undo import")).to_have_count(0)
+    bulk = panel.locator(".bulk-metadata")
+    bulk.get_by_label("Bulk type").check()
+    bulk.get_by_text("Preview bulk import").click()
+    expect(bulk).to_contain_text("51 proposed updates · 2 conflicts")
+    expect(bulk).to_contain_text("old_1 → new_1")
+    bulk.get_by_text("Next", exact=True).click()
+    expect(bulk).to_contain_text("old_51 → new_51")
+    bulk.get_by_label("Bulk comment").check()
+    expect(bulk.get_by_text("Apply all 51 updates")).to_have_count(0)
+    bulk.get_by_label("Bulk comment").uncheck()
+    bulk.get_by_text("Preview bulk import").click()
+    bulk.get_by_text("Apply all 51 updates").click()
+    expect(bulk).to_contain_text("Imported · 51")
+    bulk.get_by_text("Undo bulk import #19").click()
+    expect(bulk).to_contain_text("Restored · 51")
     expect(page.locator(".inspector tbody")).to_contain_text("Block hash 499")
     for value in ("3 agreeing neighbours · assignment score 3.5", "7 agreeing neighbours · assignment score 7.3375", "Dice score 0.71", "Observations", "Lost assignment", "Secondary", "int()",
                   "confirm", "trace limit", "8.6"):

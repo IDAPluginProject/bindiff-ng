@@ -10,6 +10,7 @@ import sqlite3
 import socketserver
 import struct
 import threading
+import time
 
 _LIMIT = 16 << 20
 _HEADER = struct.Struct(">IB")
@@ -67,27 +68,39 @@ class _Reader:
             raise ValueError("unexpected trailing data")
 
 
+class _Failure(ValueError):
+    """Only fixed protocol messages may be sent back to the client."""
+
+
 def _push(store, reader):
     flags = reader.number()
-    reader.string()  # database
-    reader.string()  # input
+    if not reader.string():
+        raise _Failure("Bad IDB")
+    if not reader.string():
+        raise _Failure("Bad input file path")
     reader.take(16)
-    reader.string()  # hostname
+    if not reader.string():
+        raise _Failure("Bad hostname")
     rows = []
     for _ in reader.items():
-        name = reader.string().decode()
-        if not name.isprintable() or len(name) > 1024:
-            raise ValueError("invalid name")
+        name = reader.string()
+        if not name.isascii() or len(name) > 1024:
+            raise _Failure("Invalid metadata")
+        name = name.decode()
         start = reader.pos
         reader.number()
-        reader.take(reader.number())
+        chunks = _Reader(reader.take(reader.number()))
+        while chunks.pos < len(chunks.data):
+            if not 1 <= chunks.number() <= 12:
+                raise _Failure("Invalid metadata")
+            chunks.take(chunks.number())
         raw = reader.data[start : reader.pos]
         rows.append((reader.key(), name, raw))
     if reader.number() != len(rows):
-        raise ValueError("address count mismatch")
+        raise _Failure("Bad addresses count")
     for _ in rows:
         if not (reader.number() | reader.number()):
-            raise ValueError("invalid address")
+            raise _Failure("Invalid metadata")
     reader.finish()
 
     answer = bytearray(_pack(len(rows)))
@@ -95,15 +108,15 @@ def _push(store, reader):
         if not key:
             answer.extend(_pack(-3))
             continue
-        old = store.pull(key)
+        old = getattr(store, "head", store.pull)(key)
         if old is None or not flags & 2:
             store.push(key, name, raw)
         answer.extend(_pack(int(old is None)))
     return bytes(answer)
 
 
-def _pull(store, reader):
-    reader.number()
+def _pull(store, reader, readonly=False):
+    increment = not reader.number() & 2 and not readonly
     for _ in reader.items():
         reader.number()
     keys = [reader.key() for _ in reader.items()]
@@ -118,11 +131,70 @@ def _pull(store, reader):
             continue
         name, raw = record
         codes.append(0)
-        results.extend(name.encode() + b"\0" + raw + b"\0")  # popularity unknown
+        freq = store.frequency(key, increment) if hasattr(store, "frequency") else 0
+        results.extend(name.encode() + b"\0" + raw + _pack(freq))
         if len(results) > _LIMIT:
             raise ValueError("response too large")
         hits += 1
     return bytes(codes + _pack(hits) + results)
+
+
+def _dq(value):
+    return _pack(value & 0xFFFFFFFF) + _pack(value >> 32)
+
+
+def _histories(store, reader):
+    keys = [reader.key() for _ in reader.items()]
+    details = reader.number() & 2
+    reader.finish()
+    indexes = bytearray(_pack(len(keys)))
+    histories = bytearray()
+    count = 0
+    for key in keys:
+        entries = bytearray()
+        length = 0
+        for ts, name, raw in store.history(key) if key else ():
+            metadata = _Reader(raw)
+            metadata.number()
+            entries.extend(bytes(4) + name.encode() + b"\0")
+            entries.extend(raw[metadata.pos :] if details else b"\0")
+            entries.extend(_dq(ts) + bytes(2))
+            length += 1
+            if len(entries) + len(histories) > _LIMIT:
+                raise ValueError("response too large")
+        if length:
+            count += 1
+            histories.extend(_pack(length) + entries)
+        indexes.extend(_pack(count if length else 0))
+    return bytes(indexes + _pack(count) + histories + bytes(2))
+
+
+def _popular(store, reader):
+    limit = min(reader.number(), 100)
+    reader.finish()
+    rows = list(store.popular(limit))
+    result = bytearray(_pack(len(rows)))
+    for key, freq in rows:
+        name, raw = store.head(key)
+        result.extend(name.encode() + b"\0" + raw + b"\0\x10" + bytes.fromhex(key))
+        # Empty host, filename, fingerprint and packed BADADDR.
+        result.extend(_pack(freq) + bytes(20))
+        if len(result) > _LIMIT:
+            raise ValueError("response too large")
+    return bytes(result)
+
+
+def _delete(store, reader):
+    flags = reader.number()
+    if flags not in (0, 8):
+        raise _Failure("Unsupported deletion mode")
+    if any(reader.number() for _ in range(8)):
+        raise _Failure("Unsupported filters")
+    keys = {reader.take(16).hex() for _ in reader.items()}
+    if not keys or any(reader.number() for _ in range(3)):
+        raise _Failure("Unsupported filters")
+    reader.finish()
+    return _pack(sum(store.remove_native(key, flags & 8) for key in keys))
 
 
 class _Handler(socketserver.StreamRequestHandler):
@@ -146,30 +218,77 @@ class _Handler(socketserver.StreamRequestHandler):
     def handle(self):
         try:
             kind, hello = self.receive(65536)
-            if kind != 13 or len(hello) < 9 or hello[0] not in (5, 6):
+            if kind != 13:
                 raise ValueError("expected hello")
             fields = _Reader(hello)
+            version = fields.number()
+            if version > 6:
+                raise _Failure(f"This server doesn't support version {version}")
+            fields.take(fields.number())
+            readonly = fields.take(6) == b"\xff" * 4 + bytes(2)
             fields.number()
-            # Skip the opaque client identifier and conversion field.
-            fields.take(fields.number() + 6)
-            fields.number()
+            if fields.pos < len(hello) and fields.string() not in (b"", b"guest"):
+                raise _Failure("Invalid username")
             del fields, hello
-            self.send(49, bytes(8))
+            features = bytes([2 if self.server.allow_deletes and not readonly else 0])
+            if version <= 4:
+                self.send(10, b"")
+            else:
+                self.send(49, bytes(7) + features)
             while True:
                 kind, data = self.receive(_LIMIT)
-                if kind not in (14, 16):
-                    self.send(11, _pack(-1) + b"Unsupported request\0")
-                    continue
-                action = _pull if kind == 14 else _push
-                store = self.server.store
-                batch = (
-                    store.batch(action is _push)
-                    if hasattr(store, "batch")
-                    else nullcontext(store)
-                )
-                with batch as session:
-                    response = action(session, _Reader(data))
-                self.send(kind + 1, response)
+                try:
+                    if kind == 24 and features == b"\0" or kind == 16 and readonly:
+                        raise _Failure("Unknown command")
+                    action = {
+                        14: _pull,
+                        16: _push,
+                        18: _popular,
+                        24: _delete,
+                        47: _histories,
+                    }.get(kind)
+                    store = self.server.store
+                    batch = (
+                        store.batch(kind in (14, 16, 24))
+                        if hasattr(store, "batch")
+                        else nullcontext(store)
+                    )
+                    with batch as session:
+                        if kind == 43:
+                            now = _dq(int(time.time()))
+                            response = (
+                                b"\x01local\0"
+                                + bytes(5)
+                                + now
+                                + b"\0"
+                                + now
+                                + b"00:00:00:00:00:00\0BinDiff-NG\0"
+                                + _dq(self.server.started)
+                                + now
+                            )
+                        elif kind == 45:
+                            total, revisions = session.stats()
+                            response = (
+                                b"\x01\0\0\0global\0"
+                                + bytes(3)
+                                + features
+                                + _dq(total)
+                                + _dq(revisions) * 2
+                                + bytes(4)
+                            )
+                        elif kind == 14:
+                            response = _pull(session, _Reader(data), readonly)
+                        elif action:
+                            response = action(session, _Reader(data))
+                        else:
+                            raise _Failure(f"Unhandled packet type: {kind}")
+                        if len(response) > _LIMIT:
+                            raise _Failure("Response too large")
+                    self.send(kind + 1, response)
+                except _Failure as exc:
+                    self.send(11, _pack(-1) + str(exc).encode() + b"\0")
+        except _Failure as exc:
+            self.send(11, _pack(-1) + str(exc).encode() + b"\0")
         except (EOFError, OSError):
             return
         except (ValueError, sqlite3.Error):
@@ -180,7 +299,9 @@ class _LocalServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, store, port):
+    def __init__(self, store, port, *, allow_deletes=False):
+        self.allow_deletes = allow_deletes
+        self.started = int(time.time())
         self.store = store
         self.slots = threading.BoundedSemaphore(8)
         super().__init__(("127.0.0.1", port), _Handler)

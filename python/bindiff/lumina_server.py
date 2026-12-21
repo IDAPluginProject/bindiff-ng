@@ -28,10 +28,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 262144 or self.headers.get("Transfer-Encoding"):
+            if not 0 < length <= 8 * 1024 * 1024 or self.headers.get("Transfer-Encoding"):
                 return self.send_error(413)
             request = json.loads(self.rfile.read(length))
-            result = self.server.store.request(request)
+            if isinstance(request, dict) and str(request.get("action")).startswith("bulk_"):
+                from . import lumina_batches
+                result = lumina_batches.request(self.server.store, request)
+            else:
+                result = self.server.store.request(request)
             status = 200
         except (json.JSONDecodeError, UnicodeError, RecursionError):
             result, status = {"error": "Invalid metadata JSON."}, 400
@@ -52,12 +56,17 @@ def main():
     parser.add_argument(
         "--database", type=Path, default=Path.home() / ".bindiff" / "lumina.sqlite"
     )
+    parser.add_argument(
+        "--allow-deletes",
+        action="store_true",
+        help="Enable native history deletion for loopback clients",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     args.database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = Store(args.database)
     with (
-        _LocalServer(store, 31244) as wire,
+        _LocalServer(store, 31244, allow_deletes=args.allow_deletes) as wire,
         ThreadingHTTPServer(("127.0.0.1", 31245), Handler) as http,
     ):
         http.store = store

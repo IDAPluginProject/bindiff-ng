@@ -48,6 +48,17 @@ class Store:
                 CREATE INDEX IF NOT EXISTS shape_idx ON observation(shape);
                 CREATE INDEX IF NOT EXISTS origin_idx ON observation(origin);
                 CREATE INDEX IF NOT EXISTS peer_idx ON observation(peer);
+                CREATE TABLE IF NOT EXISTS native_revision(
+                    id INTEGER PRIMARY KEY, native TEXT, observation_id INTEGER,
+                    created INTEGER DEFAULT (strftime('%s','now')));
+                CREATE INDEX IF NOT EXISTS revision_idx ON native_revision(native,id);
+                CREATE TABLE IF NOT EXISTS native_frequency(
+                    native TEXT PRIMARY KEY, counter INTEGER DEFAULT 0);
+                INSERT INTO native_revision(native,observation_id,created)
+                    SELECT native,id,strftime('%s',created) FROM observation AS o
+                    WHERE raw IS NOT NULL AND NOT EXISTS
+                    (SELECT 1 FROM native_revision r WHERE r.native=o.native)
+                    ORDER BY id;
                 CREATE TABLE IF NOT EXISTS review(
                     target TEXT, candidate INTEGER, decision TEXT, PRIMARY KEY(target,candidate));
                 CREATE TABLE IF NOT EXISTS overlay(
@@ -126,7 +137,7 @@ class Store:
                         raise ValueError("Select available metadata fields.")
                     stack.append(fields.copy())
                     fields.update({k: item["fields"][k] for k in selected})
-                elif stack:
+                elif stack and isinstance(stack[-1], dict):
                     fields = stack.pop()
                 else:
                     raise ValueError("No previous overlay.")
@@ -142,7 +153,7 @@ class Store:
                 ambiguous=len(candidates) > 1,
                 revision=revision,
                 overlay=fields,
-                can_undo=bool(stack),
+                can_undo=bool(stack and isinstance(stack[-1], dict)),
             )
 
 
@@ -271,13 +282,77 @@ class _Native:
             (key, fields, raw_bytes) * 2,
         )
 
+        self.db.execute(
+            """INSERT INTO native_revision(native,observation_id)
+               SELECT native,id FROM observation WHERE native=? AND fields=? AND raw=?
+               LIMIT 1""",
+            (key, fields, raw_bytes),
+        )
+
     def pull(self, key_hex):
         rows = self.db.execute(
-            """SELECT fields,raw FROM observation
-                                 WHERE native=? AND raw IS NOT NULL LIMIT 2""",
+            """SELECT fields,raw FROM observation WHERE id IN (
+                   SELECT DISTINCT observation_id FROM native_revision
+                   WHERE native=? AND observation_id IS NOT NULL LIMIT 2
+               )""",
             (_digest(key_hex, (32,)),),
         ).fetchall()
         if len(rows) == 1:
             fields, raw = rows[0]
             return json.loads(fields)["name"], raw
         return None
+
+    def history(self, key, limit=128):
+        rows = self.db.execute(
+            """SELECT r.created,o.fields,o.raw FROM native_revision r
+               JOIN observation o ON o.id=r.observation_id
+               WHERE r.native=? ORDER BY r.id DESC LIMIT ?""",
+            (key, limit),
+        )
+        for created, fields, raw in rows:
+            yield created, json.loads(fields)["name"], raw
+
+    def head(self, key):
+        row = next(self.history(key, 1), None)
+        return row[1:] if row else None
+
+    def remove_native(self, key, last):
+        if not self.head(key):
+            return 0
+        if last:
+            self.db.execute(
+                "DELETE FROM native_revision WHERE id=(SELECT max(id) FROM native_revision WHERE native=?)",
+                (key,),
+            )
+        else:
+            self.db.execute("DELETE FROM native_revision WHERE native=?", (key,))
+        if not self.head(key):
+            # Keep a marker so startup migration cannot revive archived observations.
+            self.db.execute("INSERT INTO native_revision(native) VALUES(?)", (key,))
+            self.db.execute("DELETE FROM native_frequency WHERE native=?", (key,))
+        return 1
+
+    def frequency(self, key, increment):
+        row = self.db.execute(
+            "SELECT counter FROM native_frequency WHERE native=?", (key,)
+        ).fetchone()
+        if increment:
+            self.db.execute(
+                """INSERT INTO native_frequency VALUES(?,1)
+                ON CONFLICT(native) DO UPDATE SET counter=counter+1""",
+                (key,),
+            )
+        return row[0] if row else 0
+
+    def popular(self, limit):
+        return self.db.execute(
+            """SELECT r.native, coalesce(f.counter,0) AS freq
+            FROM native_revision r LEFT JOIN native_frequency f USING(native)
+            WHERE r.observation_id IS NOT NULL GROUP BY r.native
+            ORDER BY freq DESC,r.native LIMIT ?""",
+            (limit,),
+        )
+
+    def stats(self):
+        return self.db.execute("""SELECT count(DISTINCT native),count(*)
+            FROM native_revision WHERE observation_id IS NOT NULL""").fetchone()

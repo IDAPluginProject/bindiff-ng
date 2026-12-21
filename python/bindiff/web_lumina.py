@@ -37,6 +37,12 @@ def inspect_extensions(service, path, body):
 
     match = body.get("match")
     action = body.get("action")
+    if action in ("bulk_preview", "bulk_apply", "bulk_undo"):
+        with BinDiffDatabase.open(str(reviewed_path(path))) as db:
+            return exchange(dict(action=action, binary=db.files()[0].hash.lower(),
+                                 addresses=[hex(m.address_primary) for m in db.matches()],
+                                 selected=body.get("selected"), token=body.get("token"),
+                                 batch=body.get("batch")))
     if action not in ("lookup", "publish", "review", "import", "undo"):
         raise ValueError("Invalid metadata action.")
     if type(match) is not int or not 0 < match < 2**63:

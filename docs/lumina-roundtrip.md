@@ -95,3 +95,56 @@ Start the workbench from that shell. Keep the generated .metadata.json
 beside the key map. The workbench checks the input hash and exact primary
 address. Regenerate the map after rebasing or changing IDA analysis.
 A binary fingerprint cannot detect those changes.
+
+## Bulk review
+
+In the IDA match inspector choose **Bulk metadata…**. In the browser,
+find local metadata and choose **Preview bulk import**. Select names,
+types or repeatable comments. The scope is all matched primary addresses
+in this comparison, including rows hidden by text filters. Accept candidates
+in individual inspectors first. Multiple accepted observations for an
+address count as a conflict and are skipped. Missing values and unchanged
+fields are omitted. The preview is checked again before applying.
+
+IDA previews the current IDB values in a scrollable table. The plugin
+preflights all changes, verifies each write and attempts to roll back on
+failure. A rollback failure reports affected addresses. Save the IDB to
+persist the undo stack. **Undo last IDB batch** targets the last batch in
+the active database. Changed fields or a changed image base block undo.
+Close other editors during import. IDA writes run on the UI thread.
+
+Browser batches change the persistent overlay only. The preview shows up
+to 50 functions per page. Apply covers all pages. **Undo bulk import**
+restores the last batch for that primary binary in a SQLite transaction.
+If a newer individual edit intervenes, undo that edit first. Reopen the
+original comparison if the current one lacks any affected addresses.
+
+The local service accepts up to 250,000 primary addresses per request,
+with 8 MiB request and 64 MiB bulk response limits. See the
+[protocol checks](lumina-probe.md) and [compatibility checklist](lumina-parity.md).
+
+## Generated names benchmark
+
+One macOS IDA 9.4 trial on a generated dylib with 100,000 functions.
+Each pass verifies every imported name, undoes the batch and checks every
+original name. Times are in seconds. Application includes preflight,
+readback and writing the compressed undo record.
+
+| Names | Preview | Apply | Undo |
+|---:|---:|---:|---:|
+| 3,000 | 0.012 | 0.303 | 0.325 |
+| 30,000 | 0.119 | 3.217 | 4.054 |
+| 100,000 | 0.470 | 11.572 | 12.210 |
+
+Run from the checkout with clang and configured IDA on macOS.
+
+```sh
+python3 tools/scripts/lumina_bulk_benchmark.py "/Applications/IDA Professional 9.4.app/Contents/MacOS/ida"
+```
+
+The benchmark feeds proposed names directly to the plugin. It excludes
+initial analysis, service queries, UI rendering, saving the IDB to disk and
+the separate verification loops. A separate loopback experiment fetching
+accepted names from 100,000 generated SQLite observations took 0.19, 0.48
+and 1.13 seconds respectively for one request at each size. These runs
+do not reproduce the original slow real-world import report in issue #39.

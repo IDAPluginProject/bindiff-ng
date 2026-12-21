@@ -8,6 +8,12 @@ type Candidate = {
   id:number; source:string; binary:string; address:string; fields:Metadata
   confidence:number|null; evidence:string[]; lineage:string[]; review:string
 }
+type BulkPreview = {
+  candidates:{address:string; candidate:number; fields:Metadata; before:Metadata}[]
+  token:string; batch:number|null; conflicts:number
+}
+const pageSize = 50
+
 type Response = {
   key?:string; warning?:string; ambiguous:boolean; candidates:Candidate[]
   overlay:Metadata; revision:number; can_undo:boolean
@@ -20,17 +26,35 @@ export default function LuminaLookup({result, match}: {result:Result; match:Matc
   const [selected, setSelected] = useState<Field[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [bulkFields, setBulkFields] = useState<Field[]>(['name'])
+  const [preview, setPreview] = useState<BulkPreview>()
+  const [notice, setNotice] = useState('')
+  const [offset, setOffset] = useState(0)
   const candidate = data?.candidates[index]
   async function send(action:string, extra:object={}) {
     setBusy(true)
     setError('')
+    setPreview(undefined)
+    setNotice('')
+    setOffset(0)
     try {
       const {primary,secondary,config_id} = result
-      const next = await request<Response>('/api/lumina', {
+      const post = <T,>(payload:object)=>request<T>('/api/lumina', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({primary,secondary,config_id,match:match.id,address:match.address_primary,
-          action,revision:data?.revision,candidate:candidate?.id,...extra})
+          ...payload})
       })
+      if (action.startsWith('bulk_')) {
+        if (action !== 'bulk_preview') {
+          const {changed} = await post<{changed:number}>({action,selected:bulkFields,...extra})
+          setData(undefined)
+          setSelected([])
+          setNotice((action === 'bulk_apply' ? 'Imported' : 'Restored') + ' · ' + changed)
+        }
+        setPreview(await post<BulkPreview>({action:'bulk_preview',selected:bulkFields}))
+        return
+      }
+      const next = await post<Response>({action,revision:data?.revision,candidate:candidate?.id,...extra})
       setData(next)
       setIndex(Math.max(0,next.candidates.findIndex(c=>c.id===candidate?.id)))
       setSelected([])
@@ -81,5 +105,39 @@ export default function LuminaLookup({result, match}: {result:Result; match:Matc
         <button onClick={()=>send('publish',{fields:draft})}>Publish to local store</button>
       </details>
     </>}
+    <section className="bulk-metadata" aria-label="Bulk metadata">
+      <strong>All accepted primary matches</strong>
+      <p>Browser overlay only · Includes matches hidden by filters</p>
+      {fields.map(f=><label key={f}>
+        <input type="checkbox" aria-label={'Bulk '+f} checked={bulkFields.includes(f)}
+          onChange={e=>{
+            setBulkFields(e.target.checked?[...bulkFields,f]:bulkFields.filter(v=>v!==f))
+            setPreview(undefined)
+            setNotice('')
+          }}/>
+        {f}
+      </label>)}
+      <button disabled={!bulkFields.length} onClick={()=>send('bulk_preview')}>Preview bulk import</button>
+      {notice && <p role="status">{notice}</p>}
+      {preview && <>
+        <p>{preview.candidates.length} proposed updates · {preview.conflicts} conflicts</p>
+        {preview.candidates.slice(offset,offset+pageSize).map(row=><div key={row.address}>
+          <b>{row.address}</b> · Candidate {row.candidate}
+          {bulkFields.map(f=>row.fields[f]!==undefined && row.fields[f]!==row.before[f] &&
+            <div key={f}>{f} · {row.before[f] || '—'} → {row.fields[f]}</div>)}
+        </div>)}
+        {preview.candidates.length>pageSize && <div>
+          <button disabled={!offset} onClick={()=>setOffset(offset-pageSize)}>Previous</button>
+          {offset+1}–{Math.min(offset+pageSize,preview.candidates.length)}
+          <button disabled={offset+pageSize>=preview.candidates.length}
+            onClick={()=>setOffset(offset+pageSize)}>Next</button>
+        </div>}
+        <button disabled={!preview.candidates.length}
+          onClick={()=>send('bulk_apply',{token:preview.token})}>Apply all {preview.candidates.length} updates</button>
+        {preview.batch!=null && <button onClick={()=>send('bulk_undo',{batch:preview.batch})}>
+          Undo bulk import #{preview.batch}
+        </button>}
+      </>}
+    </section>
   </fieldset>
 }

@@ -136,3 +136,6 @@ h2 { font-size:15px; font-weight:600; overflow-wrap:anywhere }
 .lumina textarea { width:100%; font:inherit; color:inherit; background:transparent }
 .lumina button { margin:3px 5px 3px 0 }
 .lumina details { margin-top:8px }
+.bulk-metadata { margin-top:10px; border-top:1px solid var(--edge); padding-top:8px }
+.bulk-metadata label { display:inline-block; margin-right:10px }
+.bulk-metadata > div { padding:6px 0; border-top:1px solid var(--edge); white-space:pre-wrap }

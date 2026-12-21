@@ -143,6 +143,19 @@ if IDA_AVAILABLE:
         publish = button(top, "Publish to local library", lambda: query("publish"))
         publish.setToolTip("Share this primary function’s name, stored type and repeatable comment locally.")
         button(top, "Undo import", lambda: modify(True))
+        def open_batch():
+            from ida_plugin.lumina_batch_dialog import BatchDialog
+            dialog = BatchDialog(panel, controller, identity)
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
+                QtCore.QCoreApplication.sendPostedEvents(dialog, QtCore.QEvent.Type.DeferredDelete)
+            choices.clear()
+            render()
+            status.setText("Refresh candidates after bulk edits.")
+
+        button(top, "Bulk metadata…", open_batch)
         choices = QtWidgets.QComboBox()
         layout.addWidget(choices)
         preview = QtWidgets.QPlainTextEdit()
