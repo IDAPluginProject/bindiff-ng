@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Dict, Iterable, List, Optional
+
+from bindiff.binexport import read_binexport_bytes
 
 # BinExport2.Comment.Type, by name. Read from the generated enum at call time
 # rather than hardcoded, so a schema change is a failure rather than a silent
@@ -151,7 +152,7 @@ def read_comments(binexport_path) -> List[ExportedComment]:
     from bindiff._pb import binexport2_pb2
 
     proto = binexport2_pb2.BinExport2()
-    proto.ParseFromString(Path(binexport_path).read_bytes())
+    proto.ParseFromString(read_binexport_bytes(binexport_path))
 
     type_names = {value: name for name, value
                   in binexport2_pb2.BinExport2.Comment.Type.items()}

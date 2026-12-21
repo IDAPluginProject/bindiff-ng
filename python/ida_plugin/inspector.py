@@ -27,6 +27,53 @@ ida_kernwin = ida_kernwin_if_loaded()
 # nothing in it otherwise reads as a match with nothing to say about it.
 NOTHING_SELECTED = "Select a match to inspect it."
 
+def _score(step, value):
+    if step == "function: call graph neighbour assignment":
+        try:
+            votes = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return f"Score {value}"
+        return f"{votes} agreeing neighbours · assignment score {value}"
+    if step == "function: code similarity":
+        return f"Dice score {value}"
+    return f"Score {value}"
+
+
+def decision_lines(evidence):
+    """Compact preview of recorded facts, distinct from the inspector's assessment."""
+    lines = []
+
+    def group(title, rows):
+        if rows:
+            lines.append(title)
+            lines.extend(text[:180] + ("…" if len(text) > 180 else "") for text in rows[:8])
+            if len(rows) > 8:
+                lines.append("More rows available via match_details()")
+
+    facts = evidence.get("facts", [])
+    def decisive(key):
+        return key in ("algorithm", "assignment") or key.startswith("score:")
+
+    group("Matching decision", [_score(k[6:], v) if k.startswith("score:") else f"{k} · {v}"
+                                for k, v in facts if decisive(k)])
+    group("Observations · may not have influenced the match",
+          [f"{k} · {v}" for k, v in facts if not decisive(k)])
+    group("Rejected attempts · scores use each algorithm’s own scale",
+          [f"{a} → {b} · {step} · {_score(step, score)} · {why}"
+           for a, b, step, score, why in evidence.get("candidates", [])])
+    group("Function metadata",
+          [f"{'Primary' if side == 1 else 'Secondary'} · {name} ({kind}) · {value}"
+           for side, name, kind, value in evidence.get("metadata", [])])
+    group("Review history", [f"{action} · {created}" if created else action
+                             for action, created in evidence.get("history", [])])
+    run = evidence.get("provenance", {})
+    if run.get("candidates_truncated") == "true":
+        lines.append("Candidate trace limit reached. Later attempts may be missing.")
+    group("Run details", [f"{k} · {v}" for k, v in run.items()
+                          if k not in ("config", "candidates_truncated")])
+    return lines
+
+
 if IDA_AVAILABLE:
     from bindiff.qt_shim import QtCore, QtGui, QtWidgets
     from ida_plugin.panels import _fixed_font_family, tints_for
@@ -53,7 +100,7 @@ if IDA_AVAILABLE:
         panel = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        toggle = QtWidgets.QPushButton("Block algorithms and review reasons")
+        toggle = QtWidgets.QPushButton("Match evidence and review history")
         toggle.setCheckable(True)
         layout.addWidget(toggle)
         body = QtWidgets.QLabel()
@@ -69,6 +116,7 @@ if IDA_AVAILABLE:
                 if ambiguity:
                     lines.append(f"Assignment route · {ambiguity[0]}")
                 lines.extend(f"Review · {reason}" for reason in evidence["review"])
+                lines.extend(decision_lines(evidence))
                 lines.extend(f"{count} × {name}" for name, count in evidence["blocks"])
                 body.setText("\n".join(lines))
             body.setVisible(opened)

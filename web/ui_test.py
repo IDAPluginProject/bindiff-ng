@@ -1,5 +1,6 @@
 """Fast browser regressions using the shipped bundle and synthetic HTTP responses."""
 import argparse
+import re
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
@@ -16,8 +17,14 @@ def exercise(page):
                for i in range(1, 501)]
     matches[498]["ambiguity"] = dict(via="exact+topology", eligible_other_left=3, eligible_other_right=0)
     matches[497]["ambiguity"] = dict(via="direct", eligible_other_left=0, eligible_other_right=1)
-    side = dict(blocks=[dict(address="0x1", lines=[
-        dict(address="0x1", text="example", changed=True)])], edges=[])
+    def side(primary):
+        padding = [dict(address="0x0", text="nop ", changed=True)] if primary else []
+        return dict(blocks=[
+            dict(address="0x1", lines=padding + [dict(address="0x1", text="example", changed=True)]),
+            dict(address="0x2", lines=padding + [
+                dict(address="0x2", text="push eax" if primary else "push ebx", changed=True)])
+        ], edges=[])
+
     remote = {"match": None, "connected": True}
 
     def route(request):
@@ -26,10 +33,15 @@ def exercise(page):
             return request.fulfill(json=dict(matches=matches, confidence=.9, similarity=.75,
                                              elapsed_ms=5, unmatched_primary=0, unmatched_secondary=0))
         if path == "api/graph":
-            return request.fulfill(json=dict(primary=side, secondary=side,
+            return request.fulfill(json=dict(primary=side(True), secondary=side(False),
                                              evidence=dict(blocks=[["Block hash " + request.request.url.split("match=")[1], 1]],
-                                                           review=["Review example"]),
-                                             pairs=[["0x1", "0x1"]]))
+                                                           review=["Review example"],
+                                                           facts=[["score:function: call graph neighbour assignment", "3.5"], ["shared_attribute:frame", "128 bytes"]],
+                                                           candidates=[["0x1","0x2","function: call graph neighbour assignment",7.3375,"Lost assignment"],["0x1","0x4","function: code similarity",0.71,"Not mutual best"]],
+                                                           metadata=[[2,"prototype","attribute","int()"]],
+                                                           history=[["confirm",None]],
+                                                           provenance={"engine_version":"8.6", "candidates_truncated":"true"}),
+                                             pairs=[["0x1", "0x1"], ["0x2", "0x2"]]))
         if path == "api/sync":
             body = request.request.post_data_json
             if "match" in body:
@@ -55,8 +67,21 @@ def exercise(page):
     expect(page.locator(".detail h2")).to_contain_text("left_499")
     expect(page.locator(".ambiguity")).to_contain_text("3 primary · 0 secondary")
     expect(page.locator(".ambiguity")).to_contain_text("Positional tie")
+    expect(page.locator(".cfg-node").first).to_contain_text("nop")
+    expect(page.locator(".cfg-node.changed")).to_have_count(4)
+    page.get_by_label("Hide NOPs").check()
+    expect(page.locator(".cfg-node.changed")).to_have_count(2)
+    expect(page.locator(".cfg-node.changed")).to_have_text([re.compile("push eax"), re.compile("push ebx")])
+    expect(page.locator(".cfg-node").first).not_to_contain_text("nop")
+    expect(page.locator(".cfg-node").first).to_contain_text("example")
+    page.get_by_label("Hide NOPs").uncheck()
+    expect(page.locator(".cfg-node.changed")).to_have_count(4)
+    expect(page.locator(".cfg-node").first).to_contain_text("nop")
     page.locator(".inspector summary").click()
     expect(page.locator(".inspector tbody")).to_contain_text("Block hash 499")
+    for value in ("3 agreeing neighbours · assignment score 3.5", "7 agreeing neighbours · assignment score 7.3375", "Dice score 0.71", "Observations", "Lost assignment", "Secondary", "int()",
+                  "confirm", "trace limit", "8.6"):
+        expect(page.locator(".inspector")).to_contain_text(value)
     expect(page.locator(".inspector")).to_contain_text("Review example")
     page.get_by_label("Filter matches").select_option("contested")
     expect(page.locator('[role="option"]')).to_have_count(2)

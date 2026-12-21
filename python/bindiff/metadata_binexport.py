@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Set
 
+from bindiff.binexport import read_binexport_bytes
 from bindiff.metadata import (
     BinaryMetadata,
     FunctionMetadata,
@@ -116,12 +117,12 @@ def build_sidecar(binexport_path: str,
     binexport2_pb2 = _load_pb2()
 
     proto = binexport2_pb2.BinExport2()
-    with open(binexport_path, "rb") as handle:
-        data = handle.read()
+    data = read_binexport_bytes(binexport_path)
     if not data:
         raise ValueError(f"{binexport_path} is empty")
     try:
         proto.ParseFromString(data)
+        del data
     except Exception as exc:
         raise ValueError(f"{binexport_path} is not a .BinExport: {exc}") from exc
 

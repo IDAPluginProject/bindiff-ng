@@ -27,6 +27,13 @@ def exercise(page, url):
     result = response.value.json()
     assert result["matches"] and not result["cached"], result.get("error")
 
+    inspector = page.locator(".inspector")
+    inspector.locator("summary").click()
+    expect(inspector).to_contain_text("Matching decision")
+    expect(inspector).to_contain_text("matched_instructions")
+    expect(inspector).to_contain_text("engine_version")
+    inspector.locator("summary").click()
+
     page.get_by_role("button", name="Runtime stats").click()
     stats = page.get_by_role("dialog", name="Runtime statistics")
     stats.get_by_label("Search algorithms").fill("address sequence")

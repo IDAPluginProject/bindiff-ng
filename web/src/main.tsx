@@ -173,7 +173,55 @@ function Start({open, back}: {open: (data: Result)=>void; back?: ()=>void}) {
   </main>
 }
 
-type DetailGraph = GraphData & {evidence?: {blocks: [string, number][]; review: string[]}}
+type Evidence = {
+  blocks: [string, number][]
+  review: string[]
+  facts?: [string,string][]
+  candidates?: [string,string,string,number,string][]
+  metadata?: [number,string,string,string][]
+  history?: [string,string|null][]
+  provenance?: Record<string,string>
+}
+type DetailGraph = GraphData & {evidence?: Evidence}
+
+function EvidenceRows({title,rows}:{title:string;rows:string[]}) {
+  const [expanded,setExpanded] = useState(false)
+  if (!rows.length) return null
+  return <section className="evidence-rows">
+    <strong>{title}</strong>
+    {rows.slice(0,expanded ? rows.length : 4).map((text,i)=>
+      <div key={i}>{expanded || text.length <= 160 ? text : text.slice(0,160)+'…'}</div>)}
+    {(rows.length > 4 || rows.some(text=>text.length > 160)) &&
+      <button type="button" onClick={()=>setExpanded(!expanded)}>{expanded ? 'Show less' : 'Expand preview'}</button>}
+  </section>
+}
+
+function showScore(step:string,score:number|string) {
+  if (step==='function: call graph neighbour assignment' && Number.isFinite(Number(score)))
+    return `${Math.floor(Number(score))} agreeing neighbours · assignment score ${score}`
+  if (step==='function: code similarity') return `Dice score ${score}`
+  return `Score ${score}`
+}
+
+function Decisions({evidence:e}:{evidence:Evidence}) {
+  const facts = e.facts ?? []
+  const decisive = (key:string)=>key==='algorithm' || key==='assignment' || key.startsWith('score:')
+  const run = e.provenance ?? {}
+  return <>
+    <EvidenceRows title="Matching decision" rows={facts.filter(([k])=>decisive(k)).map(([k,v])=>
+      k.startsWith('score:') ? showScore(k.slice(6),v) : k+' · '+v)}/>
+    <EvidenceRows title="Observations · may not have influenced the match"
+      rows={facts.filter(([k])=>!decisive(k)).map(([k,v])=>k+' · '+v)}/>
+    {run.candidates_truncated==='true' && <p>Candidate trace limit reached. Later attempts may be missing.</p>}
+    <EvidenceRows title="Rejected attempts · scores use each algorithm’s own scale"
+      rows={(e.candidates ?? []).map(([a,b,step,score,reason])=>
+        `${a} → ${b} · ${step} · ${showScore(step,score)} · ${reason}`)}/>
+    <EvidenceRows title="Function metadata" rows={(e.metadata ?? []).map(([side,name,kind,value])=>
+      `${side===1?'Primary':'Secondary'} · ${name} (${kind}) · ${value}`)}/>
+    <EvidenceRows title="Review history" rows={(e.history ?? []).map(([action,date])=>date ? action+' · '+date : action)}/>
+    <EvidenceRows title="Run details" rows={Object.entries(run).filter(([k])=>k!=='candidates_truncated').map(([k,v])=>k+' · '+v)}/>
+  </>
+}
 
 function Detail({result, match:m}: {result:Result; match:Match}) {
   const [graph, setGraph] = useState<DetailGraph>()
@@ -203,6 +251,7 @@ function Detail({result, match:m}: {result:Result; match:Match}) {
         <summary>Match inspector · {graph.evidence.blocks.length} block algorithms</summary>
         {!m.ambiguity && <p>No assignment ambiguity recorded.</p>}
         {graph.evidence.review.map(reason => <p key={reason}><b>Review</b> · {reason}</p>)}
+        <Decisions key={m.id} evidence={graph.evidence}/>
         <table><thead><tr><th>Block algorithm</th><th>Matched blocks</th></tr></thead>
           <tbody>{graph.evidence.blocks.map(([name,count]) =>
             <tr key={name}><td>{name}</td><td>{count}</td></tr>)}</tbody></table>

@@ -146,6 +146,9 @@ std::vector<CalleesDifferingInPlace> FindCalleesDifferingInPlace(
 // again for a different comparison.
 void ResetMatches(FlowGraphs* absl_nonnull flow_graphs);
 
+// Check the single-message protobuf size limit before allocating parser state.
+absl::Status CheckBinExportSize(const std::string& filename);
+
 // Loads a .BinExport file into the internal data structures. Parses filename
 // and then calls SetupGraphsFromProto with the contents of the file.
 absl::Status Read(const std::string& filename,

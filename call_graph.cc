@@ -62,9 +62,14 @@ std::string CallGraph::GetFilename() const {
 
 void CallGraph::Reset() {
   runtimes_.clear();
+  ResetCandidates();
   graph_.clear();
   md_index_ = 0.0;
   exe_filename_ = "";
+  metadata_source.reset();
+  matching_config.clear();
+  function_order.clear();
+  block_order.clear();
   exe_hash_ = "";
   comments_.clear();
   page_register_effects_.reset();
@@ -98,6 +103,7 @@ void CallGraph::PrepareForRefinement() {
   std::swap(graph_, vertices);
   comments_.clear();
   runtimes_.clear();
+  ResetCandidates();
   page_register_effects_.reset();
   string_reference_hashes_.reset();
   real_names_.reset();

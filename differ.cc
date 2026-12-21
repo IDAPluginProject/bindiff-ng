@@ -14,6 +14,7 @@
 
 #include "third_party/zynamics/bindiff/differ.h"
 
+#include <limits>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -48,6 +49,9 @@
 #include "third_party/zynamics/binexport/util/filesystem.h"
 #include "third_party/zynamics/binexport/util/format.h"
 #include "third_party/zynamics/binexport/util/types.h"
+
+#include "third_party/zynamics/bindiff/config.h"
+#include "third_party/zynamics/bindiff/sidecar.h"
 
 namespace security::bindiff {
 
@@ -160,6 +164,23 @@ absl::Status SetupGraphsFromProto(
   return AddSubsToCallGraph(call_graph, flow_graphs);
 }
 
+absl::Status CheckBinExportSize(const std::string& filename) {
+  constexpr int64_t kMinFileSize = 8;
+  ABSL_ASSIGN_OR_RETURN(int64_t file_size, GetFileSize(filename));
+  if (file_size <= kMinFileSize) {
+    return absl::FailedPreconditionError(
+        absl::StrCat("file too small: ", filename));
+  }
+
+  if (file_size > std::numeric_limits<int>::max()) {
+    return absl::ResourceExhaustedError(absl::StrCat(
+        filename, " (", file_size, " bytes) exceeds the protobuf limit of ",
+        std::numeric_limits<int>::max(),
+        " bytes. Export a smaller function range before diffing."));
+  }
+  return absl::OkStatus();
+}
+
 absl::Status Read(const std::string& filename,
                   CallGraph* absl_nonnull call_graph,
                   FlowGraphs* absl_nonnull flow_graphs,
@@ -171,13 +192,7 @@ absl::Status Read(const std::string& filename,
     flow_graph_infos->clear();
   }
 
-  constexpr int64_t kMinFileSize = 8;
-  ABSL_ASSIGN_OR_RETURN(int64_t file_size, GetFileSize(filename));
-  if (file_size <= kMinFileSize) {
-    return absl::FailedPreconditionError(
-        absl::StrCat("file too small: ", filename));
-  }
-
+  ABSL_RETURN_IF_ERROR(CheckBinExportSize(filename));
   std::ifstream stream(filename, std::ios::binary);
   BinExport2 proto;
   if (!proto.ParseFromIstream(&stream)) {
@@ -225,6 +240,40 @@ void Diff(MatchingContext* absl_nonnull context,
           const MatchingSteps& call_graph_steps,
           const MatchingStepsFlowGraph& basic_block_steps,
           const DiffCallback* absl_nullable progress) {
+  auto& primary = context->primary_call_graph_;
+  primary.ResetCandidates();
+  primary.metadata_source = context->primary_features()
+                                ? context->primary_features()->source
+                                : nullptr;
+  context->secondary_call_graph_.metadata_source =
+      context->secondary_features() ? context->secondary_features()->source
+                                    : nullptr;
+  // Record the actual order and weights, excluding private paths and UI state.
+  Config effective;
+  *effective.mutable_flow_graph_limits() = config::Proto().flow_graph_limits();
+  primary.function_order.clear();
+  primary.block_order.clear();
+  for (const auto* step : call_graph_steps) {
+    auto* entry = effective.add_function_matching();
+    for (const auto& configured : config::Proto().function_matching()) {
+      if (configured.name() == step->name()) {
+        *entry = configured;
+        break;
+      }
+    }
+    entry->set_name(step->name());
+    entry->set_confidence(step->confidence());
+    if (!primary.function_order.empty()) primary.function_order += "\n";
+    primary.function_order += step->name();
+  }
+  for (const auto* step : basic_block_steps) {
+    auto* entry = effective.add_basic_block_matching();
+    entry->set_name(step->name());
+    entry->set_confidence(step->confidence());
+    if (!primary.block_order.empty()) primary.block_order += "\n";
+    primary.block_order += step->name();
+  }
+  primary.matching_config = config::AsJsonString(effective);
   const int step_count = static_cast<int>(call_graph_steps.size());
   int step_index = 0;
 

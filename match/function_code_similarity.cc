@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "third_party/zynamics/bindiff/call_graph.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
@@ -42,6 +43,7 @@ struct Candidate {
   std::vector<uint32_t> words;
   // The most similar candidate of the other side, and the runner-up's score.
   int best = -1;
+  int second = -1;
   double best_similarity = -1.0;
   double second_similarity = -1.0;
 };
@@ -88,10 +90,12 @@ std::vector<Candidate> GetCandidates(const FlowGraphs& flow_graphs) {
 
 void Consider(Candidate* candidate, int other, double similarity) {
   if (similarity > candidate->best_similarity) {
+    candidate->second = candidate->best;
     candidate->second_similarity = candidate->best_similarity;
     candidate->best_similarity = similarity;
     candidate->best = other;
   } else if (similarity > candidate->second_similarity) {
+    candidate->second = other;
     candidate->second_similarity = similarity;
   }
 }
@@ -240,20 +244,50 @@ bool MatchingStepCodeSimilarity::FindFixedPoints(
         Consider(&two, i, similarity);
       }
     }
+    // Preserve the best two scored alternatives in each direction. These
+    // are the only scores used by the mutual-best and margin tests.
+    auto record = [&](const Candidate& one, const Candidate& two,
+                      double score, const char* reason) {
+      context.primary_call_graph_.RecordCandidate({
+          one.flow_graph->GetEntryPointAddress(),
+          two.flow_graph->GetEntryPointAddress(), "function: code similarity",
+          score, reason});
+    };
     bool matched = false;
-    for (size_t i = 0; i < candidates_1.size(); ++i) {
+    for (int i = 0; i < static_cast<int>(candidates_1.size()); ++i) {
       const Candidate& one = candidates_1[i];
-      if (one.best < 0 || one.best_similarity < kMinSimilarity ||
-          one.best_similarity < one.second_similarity + kMinMargin) {
-        continue;
-      }
+      if (one.best < 0) continue;
       const Candidate& two = candidates_2[one.best];
-      if (two.best != static_cast<int>(i) ||
-          two.best_similarity < two.second_similarity + kMinMargin) {
-        continue;
+      const char* reason = nullptr;
+      if (one.best_similarity < kMinSimilarity) {
+        reason = "Below minimum code similarity";
+      } else if (one.best_similarity < one.second_similarity + kMinMargin) {
+        reason = "Insufficient primary margin";
+      } else if (two.best != i) {
+        reason = "Not mutual best";
+      } else if (two.best_similarity < two.second_similarity + kMinMargin) {
+        reason = "Insufficient secondary margin";
+      } else if (AddMatch(one.flow_graph, two.flow_graph, step, context,
+                          default_steps)) {
+        matched = true;
+      } else {
+        reason = "Pair could not be registered";
       }
-      matched |= AddMatch(one.flow_graph, two.flow_graph, step, context,
-                          default_steps);
+      record(one, two, one.best_similarity, reason);
+      if (one.second >= 0) {
+        record(one, candidates_2[one.second], one.second_similarity,
+               "Primary runner-up");
+      }
+    }
+    for (int j = 0; j < static_cast<int>(candidates_2.size()); ++j) {
+      const Candidate& two = candidates_2[j];
+      for (int i : {two.best, two.second}) {
+        if (i < 0) continue;
+        const Candidate& one = candidates_1[i];
+        if (one.best == j || one.second == j) continue;
+        record(one, two, i == two.best ? two.best_similarity : two.second_similarity,
+               "Not primary best");
+      }
     }
     if (!matched) {
       break;

@@ -339,3 +339,118 @@ class TestComparing:
         session.open_result("/tmp/new.BinDiff")
         session.finish_compare(DiffOutcome("complete", "3 matches", "", "", True))
         assert session.state is State.OPEN_CLEAN
+
+
+def test_idb_history_survives_row_renumbering_and_checks_both_inputs(session, monkeypatch):
+    import sys
+    import hashlib
+    blobs = {}
+    path = ['one.i64']
+    monkeypatch.setitem(sys.modules, 'ida_loader', SimpleNamespace(
+        PATH_TYPE_IDB=1, get_path=lambda _: path[0]))
+    class Node:
+        def __init__(self, key, *args):
+            self.key = key
+        def getblob(self, *_):
+            return blobs.get(self.key)
+        def setblob(self, data, *_):
+            blobs[self.key] = data
+            return True
+
+    hashes = [hashlib.sha256(x).digest() for x in (b'a', b'b')]
+    live = list(hashes)
+    monkeypatch.setitem(sys.modules, 'ida_netnode', SimpleNamespace(netnode=Node))
+    monkeypatch.setitem(sys.modules, 'ida_nalt', SimpleNamespace(
+        retrieve_input_file_sha256=lambda: live[0]))
+    db = session.controller.database
+    files = db.files()
+    for f, h in zip(files, hashes):
+        f.hash = h.hex()
+    db.files = lambda: files
+    db.match_by_id = db._matches.get
+    session.open_result('x')
+    delta = PortLedger()
+    for i in (1, 2):
+        delta.record(LedgerEntry(i, STATE_PORTED, i*4096, 'old', 'new'))
+    session.note_ports(delta)
+    db._matches.pop(1)
+    db._matches[9] = match(9, address_primary=4096, address_secondary=8192)
+    reopened = DiffSession(session.controller)
+    reopened.open_result('x')
+    assert reopened.checked_reversal(9, 'edited') is None
+    assert reopened.checked_reversal(9, 'new').new_name == 'old'
+    path[0] = 'copy.i64'
+    assert reopened.checked_reversal(9, 'new') is None
+    stored = blobs.copy()
+    reopened.history.record(delta)
+    assert blobs == stored
+    path[0] = 'one.i64'
+    live[0] = hashes[1]
+    assert reopened.checked_reversal(9, 'new') is None
+    reopened.open_result('x')
+    assert not reopened.ledger
+    live[0] = hashes[0]
+    files[1].hash = hashes[0].hex()
+    reopened.open_result('x')
+    assert not reopened.ledger
+    files[1].hash = hashes[1].hex()
+    reopened.open_result('x')
+    reopened.forget_port(9)
+    reopened.open_result('x')
+    assert not reopened.ledger.entry(9)
+    assert reopened.ledger.entry(2)
+    db._matches[2].address_secondary += 4
+    reopened.open_result('x')
+    assert not reopened.ledger
+
+
+def test_legacy_undo_stays_local_to_live_database(session, monkeypatch):
+    import sys
+    path = ['one.i64']
+    monkeypatch.setitem(sys.modules, 'ida_loader', SimpleNamespace(
+        PATH_TYPE_IDB=1, get_path=lambda _: path[0]))
+    monkeypatch.setitem(sys.modules, 'ida_nalt', SimpleNamespace(
+        retrieve_input_file_sha256=lambda: b'a' * 32))
+    db = session.controller.database
+    db.match_by_id = db._matches.get
+    session.open_result('x')
+    delta = PortLedger()
+    delta.record(LedgerEntry(1, STATE_PORTED, 4096, 'old', 'new'))
+    session.note_ports(delta)
+    assert session.checked_reversal(1, 'new').new_name == 'old'
+    path[0] = 'other.i64'
+    assert session.checked_reversal(1, 'new') is None
+    path[0] = 'one.i64'
+    session.open_result('x')
+    assert not session.ledger
+
+
+def test_failed_history_writes_warn_on_both_import_and_undo(session, monkeypatch):
+    import sys
+    from unittest.mock import Mock
+
+    messages = []
+    node = Mock()
+    node.getblob.return_value = None
+    node.setblob.side_effect = [False, IOError("out of space")]
+    monkeypatch.setitem(sys.modules, "ida_netnode", SimpleNamespace(netnode=lambda *_: node))
+    monkeypatch.setitem(sys.modules, "ida_loader", SimpleNamespace(
+        PATH_TYPE_IDB=1, get_path=lambda _: "one.i64"))
+    monkeypatch.setitem(sys.modules, "ida_nalt", SimpleNamespace(
+        retrieve_input_file_sha256=lambda: b"a" * 32))
+    monkeypatch.setitem(sys.modules, "ida_kernwin", SimpleNamespace(warning=messages.append))
+    db = session.controller.database
+    files = db.files()
+    files[0].hash = (b"a" * 32).hex()
+    files[1].hash = (b"b" * 32).hex()
+    db.files = lambda: files
+    db.match_by_id = db._matches.get
+    session.open_result("x")
+    delta = PortLedger()
+    delta.record(LedgerEntry(1, STATE_PORTED, 4096, "old", "new"))
+    session.note_ports(delta)
+    assert "setblob failed" in messages[0]
+    assert session.checked_reversal(1, "new").new_name == "old"
+    session.forget_port(1)
+    assert "out of space" in messages[1]
+    assert not session.ledger

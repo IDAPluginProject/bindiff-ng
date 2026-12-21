@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/status/status.h"
@@ -33,6 +34,8 @@
 #include "third_party/zynamics/binexport/util/types.h"
 
 namespace security::bindiff {
+
+class BinaryMetadata;
 
 class FlowGraph;
 
@@ -231,6 +234,10 @@ class CallGraph {
 
   // Returns the hex encoded hash (SHA256, SHA1 or obsolete MD5) of the original
   // input binary.
+  std::shared_ptr<const BinaryMetadata> metadata_source;
+  std::string matching_config;
+  std::string function_order;
+  std::string block_order;
   const std::string& GetExeHash() const { return exe_hash_; }
   void SetExeHash(std::string hash);
 
@@ -258,6 +265,31 @@ class CallGraph {
   }
 
   // Snapshot from the last diff in which this graph was the primary.
+  // Ordered, bounded trace of scored decisions. A pair rejected in one
+  // subgroup may subsequently win in another. Strings are static literals.
+  struct MatchCandidate {
+    Address address1, address2;
+    const char* algorithm;
+    double score;
+    const char* reason;  // Null for a successful assignment.
+  };
+  void ResetCandidates() {
+    match_candidates_.clear();
+    candidates_truncated_ = false;
+  }
+  void RecordCandidate(MatchCandidate row) {
+    // At most 10 MiB of trace data on 64-bit hosts.
+    if (match_candidates_.size() == 262144) {
+      candidates_truncated_ = true;
+      return;
+    }
+    match_candidates_.push_back(row);
+  }
+  const std::vector<MatchCandidate>& match_candidates() const {
+    return match_candidates_;
+  }
+  bool candidates_truncated() const { return candidates_truncated_; }
+
   const AlgorithmRuntimes& algorithm_runtimes() const { return runtimes_; }
   void set_algorithm_runtimes(AlgorithmRuntimes times) {
     runtimes_ = std::move(times);
@@ -282,6 +314,8 @@ class CallGraph {
   void Init();
   double CalculateProximityMdIndex(Edge edge);
 
+  std::vector<MatchCandidate> match_candidates_;
+  bool candidates_truncated_ = false;
   AlgorithmRuntimes runtimes_;
   Graph graph_;
   double md_index_ = 0.0;

@@ -256,3 +256,36 @@ class TestFunctionDetails:
         for row in enriched:
             assert row.basic_blocks <= row.basic_blocks_primary
             assert row.basic_blocks <= row.basic_blocks_secondary
+
+
+@pytest.mark.parametrize("reader", ["read_functions", "read_metadata", "read_function_details"])
+def test_reject_oversized_binexport_before_read(tmp_path, monkeypatch, reader):
+    from bindiff import binexport
+
+    path = tmp_path / "oversized.BinExport"
+    with path.open("wb") as handle:
+        handle.truncate(1 << 31)
+
+    # Fail safely if the size check regresses instead of allocating 2 GiB.
+    with path.open("rb") as handle:
+        monkeypatch.setattr(handle, "read", lambda *args: pytest.fail("oversized read"))
+        monkeypatch.setattr(binexport, "open", lambda *args: handle, raising=False)
+        with pytest.raises(ValueError, match="2147483647.*smaller"):
+            getattr(binexport, reader)(path)
+
+
+def test_binexport_size_boundary_in_graphs_and_upload(tmp_path, monkeypatch):
+    from bindiff import binexport, web_calls
+    from bindiff.client import BinDiffClient
+    from ida_plugin import paired_graph
+
+    path = tmp_path / "boundary.BinExport"
+    monkeypatch.setattr(binexport, "MAX_PROTOBUF_BYTES", 3)
+    path.write_bytes(b"abc")
+    assert binexport.read_binexport_bytes(path) == b"abc"
+    path.write_bytes(b"abcd")
+    for index in (web_calls._call_index, paired_graph._index):
+        with pytest.raises(ValueError, match="protobuf limit"):
+            index(path, ())
+    with pytest.raises(ValueError, match="protobuf limit"):
+        BinDiffClient().upload_file(path)

@@ -194,9 +194,12 @@ class TestMerge:
     def test_warnings_and_executable_id_carry_over(self):
         into = BinaryMetadata()
         other = BinaryMetadata(executable_id="deadbeef",
+                               exporter_version="test-42",
                                warnings=["no decompiler"])
         merged = merge(into, other)
         assert merged.executable_id == "deadbeef"
+        from bindiff.metadata import from_proto, to_proto
+        assert from_proto(to_proto(merged)).exporter_version == "test-42"
         assert "no decompiler" in merged.warnings
 
     def test_an_existing_executable_id_is_not_overwritten(self):

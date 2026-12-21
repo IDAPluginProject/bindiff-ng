@@ -360,3 +360,40 @@ def test_real_algorithm_timing_survives_reopening_and_incremental(
             assert all(row["downstream"] >= 0 for row in measured)
             assert all(row["time"] >= 0 for row in measured)
             assert sum(row["time"] for row in measured) > 0
+
+
+def test_optional_explanation_and_manual_history(writable):
+    db = writable
+    sql = db._connection
+    match = db.matches()[0]
+    pair = match.address_primary, match.address_secondary
+    sql.executescript("""
+        DROP TABLE IF EXISTS match_evidence;
+        DROP TABLE IF EXISTS match_candidates;
+        DROP TABLE IF EXISTS function_metadata;
+        DROP TABLE IF EXISTS diff_provenance;
+        CREATE TABLE match_evidence(address1,address2,kind,value);
+        CREATE TABLE match_candidates(address1,address2,algorithm,score,reason);
+        CREATE TABLE function_metadata(side,address,name,value,kind);
+        CREATE TABLE diff_provenance(key,value);
+    """)
+    sql.execute("INSERT INTO match_evidence VALUES(?,?,'assignment','exact')", pair)
+    sql.execute("INSERT INTO match_candidates VALUES(?,-1,'test',0.7,'runner up')", pair[:1])
+    sql.execute("INSERT INTO function_metadata VALUES(1,?,'prototype','int()','attribute')", pair[:1])
+    sql.execute("INSERT INTO diff_provenance VALUES('config',?)", ('x'*3000,))
+    result = db.match_evidence(match.id)
+    assert result['facts'] == [('assignment', 'exact')]
+    assert result['metadata'] == [(1, 'prototype', 'attribute', 'int()')]
+    assert result['candidates'] == [(hex(pair[0]), '0xffffffffffffffff', 'test', 0.7, 'runner up')]
+    assert len(result['provenance']['config']) < 3000
+    assert db.match_details(match.id)['provenance']['config'] == 'x'*3000
+    sql.executemany("INSERT INTO match_candidates VALUES(?,?,'step',0.2,'other')",
+                    [(pair[0], i) for i in range(70)])
+    assert len(db.match_evidence(match.id)["candidates"]) == 64
+    assert len(db.match_details(match.id)["candidates"]) == 71
+    db.confirm_matches([match.id])
+    db.delete_matches([match.id])
+    manual = db.add_manual_match(*pair)
+    result = db.match_evidence(manual.id)
+    assert not result.get('facts') and not result.get('candidates')
+    assert [action for action, _ in result['history']] == ['confirm', 'remove', 'add']

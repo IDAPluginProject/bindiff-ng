@@ -14,6 +14,7 @@ the rest.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Dict, List, Optional
@@ -135,17 +136,34 @@ def _gencode_version() -> str:
         return ""
 
 
+MAX_PROTOBUF_BYTES = (1 << 31) - 1
+
+
+def read_binexport_bytes(binexport_path: str) -> bytes:
+    """Reject oversized protobufs on the open descriptor before allocating."""
+    with open(binexport_path, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size > MAX_PROTOBUF_BYTES:
+            raise ValueError(
+                f"{binexport_path} is {size} bytes, exceeding the protobuf limit "
+                f"of {MAX_PROTOBUF_BYTES} bytes. Export a smaller input.")
+        data = handle.read(size)
+        if len(data) != size or handle.read(1):
+            raise ValueError(f"{binexport_path} changed size while reading. Retry the export.")
+        return data
+
+
 def read_functions(binexport_path: str) -> List[ExportedFunction]:
     """Returns every function in a .BinExport, matched or not."""
+    data = read_binexport_bytes(binexport_path)
     binexport2_pb2 = _load_pb2()
 
     proto = binexport2_pb2.BinExport2()
-    with open(binexport_path, "rb") as handle:
-        data = handle.read()
     if not data:
         raise ValueError(f"{binexport_path} is empty")
     try:
         proto.ParseFromString(data)
+        del data
     except Exception as exc:
         raise ValueError(f"{binexport_path} is not a .BinExport: {exc}") from exc
 
@@ -166,11 +184,12 @@ def read_functions(binexport_path: str) -> List[ExportedFunction]:
 
 def read_metadata(binexport_path: str) -> Dict[str, str]:
     """Executable name and hash, for checking a .BinExport against a database."""
+    data = read_binexport_bytes(binexport_path)
     binexport2_pb2 = _load_pb2()
 
     proto = binexport2_pb2.BinExport2()
-    with open(binexport_path, "rb") as handle:
-        proto.ParseFromString(handle.read())
+    proto.ParseFromString(data)
+    del data
     return {
         "executable_name": proto.meta_information.executable_name,
         "executable_id": proto.meta_information.executable_id,
@@ -258,11 +277,12 @@ def read_function_details(binexport_path: str) -> Dict[int, FunctionDetail]:
     on a large binary it is a real pass over hundreds of thousands of entries,
     so callers should do it once and keep the result rather than per function.
     """
+    data = read_binexport_bytes(binexport_path)
     binexport2_pb2 = _load_pb2()
 
     proto = binexport2_pb2.BinExport2()
-    with open(binexport_path, "rb") as handle:
-        proto.ParseFromString(handle.read())
+    proto.ParseFromString(data)
+    del data
 
     # Resolve every instruction address in one pass.
     addresses: List[int] = []

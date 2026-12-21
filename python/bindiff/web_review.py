@@ -68,7 +68,18 @@ def _preview(service, body, db):
     from ida_plugin.paired_graph import load_graph
 
     result = {}
-    selected = list(_selected(body, _candidates(service, body, db)))
+    candidates = _candidates(service, body, db)
+    if "graph_side" in body:
+        from .web_api import _side
+
+        side = body["graph_side"]
+        if side not in ("primary", "secondary"):
+            raise ValueError("Invalid graph side.")
+        address, _ = next(_selected(body, {side: candidates[side]}))
+        info = tuple(db.files())[int(side == "secondary")]
+        graph = load_graph(service.exports.get(body[side]), address, info.hash or None)
+        return _side(graph, set())
+    selected = list(_selected(body, candidates))
     for side, (address, _), info in zip(("primary", "secondary"), selected, db.files()):
         blocks, _ = load_graph(service.exports.get(body[side]), address, info.hash or None)
         result[side] = "\n".join(f"{line.address:#x}  {line.text}"
@@ -99,20 +110,23 @@ def _snapshot(sql, match):
 
 def _replay(db, action, match, data, undo):
     sql = db._connection
+    event = ("undo:" if undo else "redo:") + action
     if action == "confirm":
         if undo:
+            db._record_review(event, [match])
             sql.execute("UPDATE function SET confidence=?, algorithm=? WHERE id=?",
                         (*json.loads(data), match))
         else:
-            db.confirm_matches([match])
+            db.confirm_matches([match], _event=event)
     elif (action == "remove") == undo:
         tables = ("function", "basicblock", "instruction", "match_ambiguity")
         for table, rows in zip(tables, json.loads(data)):
             if rows:
                 fields = ",".join("?" * len(rows[0]))
                 sql.executemany(f"INSERT INTO {table} VALUES ({fields})", rows)
+        db._record_review(event, [match])
     else:
-        db.delete_matches([match])
+        db.delete_matches([match], _event=event)
         return None
     return match
 
@@ -122,7 +136,7 @@ def _edit(service, body, db, cursor, highest):
     action = body["action"]
     if action in ("undo", "redo"):
         undo = action == "undo"
-        row = sql.execute("SELECT action, match_id, data FROM review_history WHERE step=?",
+        row = sql.execute("SELECT action, match_id, data FROM review_undo WHERE step=?",
                           (cursor if undo else cursor + 1,)).fetchone()
         if not row:
             raise ValueError(f"Nothing to {action}.")
@@ -152,10 +166,39 @@ def _edit(service, body, db, cursor, highest):
             data = _snapshot(sql, match)
             db.delete_matches([match])
 
-    sql.execute("DELETE FROM review_history WHERE step>?", (cursor,))
-    sql.execute("INSERT INTO review_history VALUES (?,?,?,?)",
+    sql.execute("DELETE FROM review_undo WHERE step>?", (cursor,))
+    sql.execute("INSERT INTO review_undo VALUES (?,?,?,?)",
                 (cursor + 1, action, match, data))
     return None if action == "remove" else match, cursor + 1, highest
+
+
+def migrate_undo(db, cursor):
+    """Separate old private snapshots from the shareable decision log."""
+    sql = db._connection
+    if sql.execute("PRAGMA table_info(review_undo)").fetchone():
+        return
+    sql.execute("ALTER TABLE review_history RENAME TO review_undo")
+    db._record_review("", [])
+    # Only the applied prefix is known. Legacy reviews recorded no timestamps.
+    columns = [r[1] for r in sql.execute("PRAGMA table_info(function)")]
+    for action, match, data in sql.execute(
+            "SELECT action,match_id,data FROM review_undo WHERE step<=? ORDER BY step",
+            (cursor,)):
+        pair = None
+        if action == "confirm":
+            pair = sql.execute("SELECT address1,address2 FROM function WHERE id=?",
+                               (match,)).fetchone()
+            if not pair:
+                removed = sql.execute("SELECT data FROM review_undo WHERE match_id=? "
+                                      "AND action='remove'", (match,)).fetchone()
+                if not removed:
+                    continue
+                data = removed[0]
+        if pair is None:
+            row = json.loads(data)[0][0]
+            pair = [row[columns.index(name)] for name in ("address1", "address2")]
+        sql.execute("INSERT INTO review_history(action,address1,address2,created) "
+                    "VALUES (?,?,?,NULL)", (action, *pair))
 
 
 def _request(service, body, path, create=False):
@@ -170,7 +213,7 @@ def _request(service, body, path, create=False):
             sql.execute("CREATE TABLE review_state AS SELECT 0 revision, 0 cursor, "
                         "COALESCE(MAX(id),0) highest, (SELECT COALESCE(MAX(id),0) "
                         "FROM basicblock) highest_block FROM function")
-            sql.execute("CREATE TABLE review_history(step INTEGER PRIMARY KEY, action TEXT, "
+            sql.execute("CREATE TABLE review_undo(step INTEGER PRIMARY KEY, action TEXT, "
                         "match_id INTEGER, data TEXT)")
         if not sql.execute("SELECT 1 FROM sqlite_master WHERE name='review_state'").fetchone():
             return dict(revision=0, undo=False, redo=False, **_candidates(service, body, db))
@@ -180,11 +223,12 @@ def _request(service, body, path, create=False):
         if writing:
             if type(body.get("revision")) is not int or revision != body["revision"]:
                 raise ValueError("Review has changed. Reopen the comparison.")
+            migrate_undo(db, cursor)
             if "highest_block" not in state.keys():
                 # Earlier reviews could only remove block rows. Include any
                 # removed rows that may return on undo.
                 high = sql.execute("SELECT COALESCE(MAX(id),0) FROM basicblock").fetchone()[0]
-                for (data,) in sql.execute("SELECT data FROM review_history WHERE action='remove'"):
+                for (data,) in sql.execute("SELECT data FROM review_undo WHERE action='remove'"):
                     for block in json.loads(data)[1]:
                         high = max(high, block[0])
                 sql.execute("ALTER TABLE review_state ADD COLUMN highest_block INTEGER")
@@ -193,7 +237,8 @@ def _request(service, body, path, create=False):
             revision += 1
             sql.execute("UPDATE review_state SET revision=?, cursor=?, highest=?",
                         (revision, cursor, highest))
-        redo = sql.execute("SELECT 1 FROM review_history WHERE step=?", (cursor + 1,)).fetchone()
+        stack = "review_undo" if sql.execute("PRAGMA table_info(review_undo)").fetchone() else "review_history"
+        redo = sql.execute(f"SELECT 1 FROM {stack} WHERE step=?", (cursor + 1,)).fetchone()
         result = dict(revision=revision, match=match, undo=cursor > 0, redo=bool(redo),
                       **_candidates(service, body, db))
         db.commit()

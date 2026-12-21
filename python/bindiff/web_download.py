@@ -1,11 +1,12 @@
-"""Download one committed comparison without the browser's review history."""
+"""Download one committed comparison without the browser's private undo payloads."""
 from contextlib import closing
 from pathlib import Path
 from shutil import copyfileobj
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from .web_review import reviewed_path
+from .web_review import reviewed_path, migrate_undo
+from .database import BinDiffDatabase
 
 
 def _snapshot(path: Path, destination: Path):
@@ -19,7 +20,9 @@ def _snapshot(path: Path, destination: Path):
         saved.execute("PRAGMA journal_mode=DELETE")
         if source != path:
             with saved:
-                saved.execute("DROP TABLE review_history")
+                cursor = saved.execute("SELECT cursor FROM review_state").fetchone()[0]
+                migrate_undo(BinDiffDatabase(saved, str(destination), False), cursor)
+                saved.execute("DROP TABLE review_undo")
                 saved.execute("DROP TABLE review_state")
                 # Input counts and aggregate engine scores describe the run.
                 saved.execute("UPDATE metadata SET modified=DATETIME('now')")

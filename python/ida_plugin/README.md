@@ -203,10 +203,18 @@ Each rename requires confirmation. Existing user names are left alone.
 Cancel stops the remaining prompts. These edits go directly into IDA and
 are outside the function-name undo ledger.
 
-What a port did is kept per row in a session-only ledger: the State column
-says ported, replaced, skipped or refused for that match, and a ported or
-replaced name can be put back one row at a time. The `.BinDiff` schema is not
-extended, so the ledger and the by-hand set live only as long as the session.
+**Restore a function name.** Select a ported or replaced row and use
+Restore previous name. Save the IDB to keep the history across restarts. Reopen the
+same comparison to undo individual renames, most recent first. The plugin
+stores the original and actual written names inside the IDB, keyed by both
+input hashes and the two function addresses. The `.BinDiff` schema is unchanged.
+Restoration stops if the current name changed, the primary input mismatches
+or the original name is taken. Unmatching leaves the IDA name alone. Restore
+before unmatching or re-pair the same addresses and reopen to recover history.
+
+Without a verifiable comparison hash pair, undo is session-only and requires
+a stable live IDB path and input digest. Skipped and refused outcomes and the
+by-hand set are session-only. Comments and global names are outside this undo.
 
 ## Install for development
 

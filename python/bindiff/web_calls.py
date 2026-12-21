@@ -4,7 +4,7 @@ from collections import defaultdict
 from functools import lru_cache
 from threading import Lock
 
-from .binexport import _load_pb2
+from .binexport import _load_pb2, read_binexport_bytes
 from .database import BinDiffDatabase, _to_signed, _to_unsigned
 from .web_review import reviewed_path
 
@@ -15,7 +15,7 @@ _index_lock = Lock()
 @lru_cache(maxsize=2)
 def _call_index(path, identity):
     """Retain just the names and adjacency lists for the current pair."""
-    graph = _load_pb2().BinExport2.FromString(path.read_bytes()).call_graph
+    graph = _load_pb2().BinExport2.FromString(read_binexport_bytes(path)).call_graph
     vertices = graph.vertex
     names = {v.address: v.demangled_name or v.mangled_name for v in vertices}
     addresses = [v.address for v in vertices]

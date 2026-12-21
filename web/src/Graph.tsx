@@ -8,7 +8,8 @@ type Side = { blocks: Block[]; edges: Pair[] }
 export type GraphData = { primary: Side; secondary: Side; pairs: Pair[] }
 
 const gutter = 48, gap = 40, lineHeight = 18
-function layout({primary, secondary, pairs}: GraphData) {
+function layout(data: GraphData, single:boolean, hideNops:boolean) {
+  const {primary,secondary,pairs} = data
   const right = new Map(secondary.blocks.map(b => [b.address, b]))
   const links = new Map(pairs)
   const rows: [Block | undefined, Block | undefined][] = []
@@ -29,8 +30,28 @@ function layout({primary, secondary, pairs}: GraphData) {
   }
   for (const b of extras) rows.push([undefined, b])
 
+  if (hideNops) {
+    const strip = (block:Block) => {
+      const lines = block.lines.filter(line=>!/^nop[lwq]?(?:\s|$)/i.test(line.text))
+      return lines.length === block.lines.length ? block : {...block, lines}
+    }
+    const clear = (block:Block) => ({...block, lines:block.lines.map(line=>({...line, changed:false}))})
+    for (const row of rows) {
+      const [a,b] = row
+      if (!a || !b) continue
+      const left = strip(a), right = strip(b)
+      if (left === a && right === b) continue
+      // A padding insertion can shift the engine's instruction correspondence.
+      // Only drop its highlights if the complete remaining sequences agree.
+      const equal = left.lines.length === right.lines.length &&
+        left.lines.every((line,i)=>line.text === right.lines[i].text)
+      row[0] = equal ? clear(left) : left
+      row[1] = equal ? clear(right) : right
+    }
+  }
+
   let width = 272
-  for (const side of [primary, secondary]) for (const b of side.blocks)
+  for (const row of rows) for (const b of row) if (b)
     for (const line of b.lines) width = Math.max(width, 32 + line.text.length * 7.5)
   const coords = [new Map<string, number>(), new Map<string, number>()]
   let y = 20
@@ -49,7 +70,7 @@ function layout({primary, secondary, pairs}: GraphData) {
     return [{i, from, to, top: Math.min(start,end)-6, bottom: Math.max(start,end)+6,
       d: `M${x} ${start-6} H${lane} V${end+6} H${x}`}]
   }))
-  return {blocks, edges, width, w: 2 * (width + gutter) + gap, h:y}
+  return {blocks, edges, width, w: single ? width + 2*gutter : 2 * (width + gutter) + gap, h:y}
 }
 
 function Node({block, x, paired, width}: {block:Block; x:number; paired:boolean; width:number}) {
@@ -70,9 +91,12 @@ function Node({block, x, paired, width}: {block:Block; x:number; paired:boolean;
   </g>
 }
 
-export default function Graph({data}: {data: GraphData}) {
+export default function Graph({data,single}: {data: GraphData; single?:'primary'|'secondary'}) {
   // A new function starts at its entry row, regardless of the previous zoom.
-  const scene = useMemo(()=>layout(data), [data])
+  const [hideNops,setHideNops] = useState(()=>!single && localStorage.getItem('cfg-hide-nops')==='true')
+  const [font,setFont] = useState(()=>localStorage.getItem('cfg-font') || '')
+  const scene = useMemo(()=>layout(data,!!single,hideNops), [data,single,hideNops])
+  const label = single === 'secondary' ? 'Secondary' : 'Primary'
   const ref = useRef<HTMLDivElement>(null)
   const overview = useRef<HTMLCanvasElement>(null)
   const drag = useRef<{x:number;y:number}> (null)
@@ -102,11 +126,11 @@ export default function Graph({data}: {data: GraphData}) {
     for (const {a,b,top} of scene.blocks) {
       for (const [i,node] of [a,b].entries()) {
         if (!node) continue
-        ctx.fillStyle = !a || !b ? '#d57580' : node.lines.some(l => l.changed) ? '#ffc56a' : '#527687'
-        ctx.fillRect(i * 36, 320 * top / scene.h, 32, Math.max(1, 320 * (node.lines.length * lineHeight + 40) / scene.h))
+        ctx.fillStyle = !single && (!a || !b) ? '#d57580' : node.lines.some(l => l.changed) ? '#ffc56a' : '#527687'
+        ctx.fillRect(i * 36, 320 * top / scene.h, single ? 68 : 32, Math.max(1, 320 * (node.lines.length * lineHeight + 40) / scene.h))
       }
     }
-  }, [scene,long])
+  }, [scene,long,single])
   function seek(el: HTMLElement, clientY: number) {
     const rect = el.getBoundingClientRect()
     setView({x, z, y: (clientY - rect.top) / rect.height * scene.h - vh / 2})
@@ -117,9 +141,9 @@ export default function Graph({data}: {data: GraphData}) {
     setView({z:next,x:x+(vw-box.w/next)/2,y:y+(vh-box.h/next)/2})
   }
   const pan = (dx:number,dy:number) => setView({x:x+dx/z,y:y+dy/z,z})
-  return <section className="cfg" aria-label="Paired control flow">
-    <div className="cfg-sides">{[data.primary,data.secondary].map((s,i)=>
-      <span key={i}>{i ? 'Secondary' : 'Primary'} <small>{s.blocks.length} {s.blocks.length === 1 ? 'block' : 'blocks'}</small></span>)}</div>
+  return <section className="cfg" aria-label={(single ? label : 'Paired')+' control flow'}>
+    <div className="cfg-sides">{(single ? [data.primary] : [data.primary,data.secondary]).map((s,i)=>
+      <span key={i}>{i ? 'Secondary' : label} <small>{s.blocks.length} {s.blocks.length === 1 ? 'block' : 'blocks'}</small></span>)}</div>
     <div ref={ref} className="cfg-viewport" tabIndex={0} aria-label="Drag or use arrow keys to pan"
       onKeyDown={e=>{
         const delta:Record<string,number[]> = {ArrowDown:[0,60],ArrowUp:[0,-60],ArrowLeft:[-60,0],ArrowRight:[60,0]}
@@ -141,7 +165,7 @@ export default function Graph({data}: {data: GraphData}) {
           setView({x:(d.x-e.clientX)/z,y:(d.y-e.clientY)/z,z})
       }}
       onLostPointerCapture={()=>{drag.current=null}}>
-      <svg width="100%" height="100%" viewBox={`${x} ${y} ${vw} ${vh}`}>
+      <svg style={{fontFamily:font ? font+', monospace' : undefined}} width="100%" height="100%" viewBox={`${x} ${y} ${vw} ${vh}`}>
         <defs><marker id={marker} markerWidth="5" markerHeight="6" refX="5" refY="3" orient="auto">
           <path d="M0 0L5 3L0 6Z" fill="#8295ad"/></marker></defs>
         {scene.edges.map((edge,i)=>edge.bottom>=y && edge.top<=y+vh &&
@@ -149,9 +173,15 @@ export default function Graph({data}: {data: GraphData}) {
             <title>{edge.from} → {edge.to}</title>
           </path>)}
         {scene.blocks.map(({a,b,top,bottom},i)=> bottom>=y && top<=y+vh &&
-          <g key={i} transform={`translate(0 ${top})`}>
+          <g key={i} onMouseDown={e=>{
+            if(e.button!==0 || e.detail!==2) return
+            const side = (e.clientX-ref.current!.getBoundingClientRect().left)/z+x > scene.w/2 && !single
+            const next = Math.min(2.5, Math.max(1, box.w/(scene.width+32)))
+            const center = gutter + scene.width/2 + (side ? scene.width+gap : 0)
+            setView({z:next,x:center-box.w/(2*next),y:top-12})
+          }} transform={`translate(0 ${top})`}>
             {a && b && <path strokeDasharray="3 4" stroke="#527687" d={`M${gutter+scene.width} 14h${gap}`}/>}
-            {a && <Node x={gutter} block={a} width={scene.width} paired={!!b}/>}
+            {a && <Node x={gutter} block={a} width={scene.width} paired={!!single || !!b}/>}
             {b && <Node x={gutter+gap+scene.width} block={b} width={scene.width} paired={!!a}/>}
           </g>)}
       </svg>
@@ -170,7 +200,20 @@ export default function Graph({data}: {data: GraphData}) {
       {!scene.blocks.length && <span>No basic blocks in this pair</span>}
     </div>
     <div className="cfg-bar">
-      <span>Changed operand</span><span>Unpaired</span>
+      {!single && <><span>Changed operand</span><span>Unpaired</span></>}
+      <select aria-label="Graph font" value={font} onChange={e=>{
+        setFont(e.target.value)
+        localStorage.setItem('cfg-font',e.target.value)
+      }}>
+        <option value="">Font</option>
+        {['Menlo','Consolas','Courier New','DejaVu Sans Mono'].map(f=><option key={f}>{f}</option>)}
+      </select>
+      {!single && <label><input type="checkbox" checked={hideNops}
+        onChange={e=>{
+          setHideNops(e.target.checked)
+          localStorage.setItem('cfg-hide-nops',String(e.target.checked))
+        }}/> Hide NOPs</label>}
+      <small>Double-click a block to zoom</small>
       <button aria-label="Zoom out" onClick={()=>zoom(z/1.25)}><Minus size={15}/></button>
       <output>{z < .01 ? '<1' : Math.round(z*100)}%</output>
       <button aria-label="Zoom in" onClick={()=>zoom(z*1.25)}><Plus size={15}/></button>

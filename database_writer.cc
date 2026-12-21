@@ -15,6 +15,8 @@
 #include "third_party/zynamics/bindiff/database_writer.h"
 
 #include <algorithm>
+#include <google/protobuf/util/json_util.h>
+#include "third_party/zynamics/bindiff/bindiff_metadata.pb.h"
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -75,6 +77,7 @@ void GetCounts(const FixedPoint& fixed_point, int& basic_blocks, int& edges,
 
 absl::Status ReadInfos(const std::string& filename, CallGraph& call_graph,
                        FlowGraphInfos& flow_graph_infos) {
+  ABSL_RETURN_IF_ERROR(CheckBinExportSize(filename));
   std::ifstream file(filename.c_str(), std::ios_base::binary);
   if (!file) {
     return absl::FailedPreconditionError(
@@ -714,6 +717,136 @@ absl::Status DatabaseWriter::WriteLoadSites(const FixedPoints& fixed_points) {
   return absl::OkStatus();
 }
 
+namespace {
+absl::Status WriteExplanation(SqliteDatabase& db, const CallGraph& primary,
+                              const CallGraph& secondary) {
+  for (const auto* statement :
+       {"DROP TABLE IF EXISTS function_metadata",
+        "DROP TABLE IF EXISTS diff_provenance",
+        "DROP TABLE IF EXISTS review_history",
+        "CREATE TABLE review_history(id INTEGER PRIMARY KEY,action TEXT NOT NULL,"
+        "address1 INTEGER NOT NULL,address2 INTEGER NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP)",
+        "CREATE INDEX review_history_pair ON review_history(address1,address2)",
+        "DROP TABLE IF EXISTS match_candidates",
+        "DROP TABLE IF EXISTS match_evidence",
+        "CREATE TABLE function_metadata(side INTEGER,address INTEGER,name "
+        "TEXT,value TEXT,kind TEXT)",
+        "CREATE TABLE diff_provenance(key TEXT PRIMARY KEY,value TEXT)",
+        "CREATE TABLE match_candidates(address1 INTEGER,address2 "
+        "INTEGER,algorithm TEXT,score REAL,reason TEXT)",
+        "CREATE TABLE match_evidence(address1 INTEGER,address2 INTEGER,kind "
+        "TEXT,value TEXT)"}) {
+    ABSL_RETURN_IF_ERROR(db.Execute(statement));
+  }
+  ABSL_ASSIGN_OR_RETURN(
+      auto provenance,
+      db.Statement("INSERT INTO diff_provenance VALUES (?,?)"));
+  auto put = [&](const std::string& key,
+                 const std::string& value) -> absl::Status {
+    ABSL_RETURN_IF_ERROR(provenance.BindText(key).BindText(value).Execute());
+    provenance.Reset();
+    return absl::OkStatus();
+  };
+  ABSL_RETURN_IF_ERROR(put("engine_version", kBinDiffDetailedVersion));
+  ABSL_RETURN_IF_ERROR(put("config", primary.matching_config));
+  ABSL_RETURN_IF_ERROR(put("function_order", primary.function_order));
+  ABSL_RETURN_IF_ERROR(put("block_order", primary.block_order));
+  ABSL_RETURN_IF_ERROR(put("candidates_truncated",
+                           primary.candidates_truncated() ? "true" : "false"));
+  ABSL_ASSIGN_OR_RETURN(
+      auto metadata,
+      db.Statement("INSERT INTO function_metadata VALUES (?,?,?,?,?)"));
+  for (int side : {1, 2}) {
+    const auto& graph = side == 1 ? primary : secondary;
+    const std::string prefix = side == 1 ? "primary_" : "secondary_";
+    const auto& source = graph.metadata_source;
+    ABSL_RETURN_IF_ERROR(put(prefix + "hash", graph.GetExeHash()));
+    ABSL_RETURN_IF_ERROR(
+        put(prefix + "exporter", source && !source->exporter_version().empty()
+                                     ? source->exporter_version()
+                                     : "unknown"));
+    if (!source) continue;
+    ABSL_RETURN_IF_ERROR(put(prefix + "producer", source->producer()));
+    ABSL_RETURN_IF_ERROR(
+        put(prefix + "declared_binexport_sha256", source->binexport_sha256()));
+    for (const auto& function : source->functions()) {
+      auto insert = [&](const std::string& name, const std::string& value,
+                        const char* kind) -> absl::Status {
+        ABSL_RETURN_IF_ERROR(metadata.BindInt(side)
+                                 .BindInt64(function.address())
+                                 .BindText(name)
+                                 .BindText(value)
+                                 .BindText(kind)
+                                 .Execute());
+        metadata.Reset();
+        return absl::OkStatus();
+      };
+      for (const auto& [name, value] : function.attributes()) {
+        ABSL_RETURN_IF_ERROR(insert(name, value, "attribute"));
+      }
+      for (const auto& feature : function.features()) {
+        std::string value;
+        ABSL_RETURN_IF_ERROR(
+            google::protobuf::util::MessageToJsonString(feature, &value));
+        ABSL_RETURN_IF_ERROR(insert(feature.name(), value, "feature"));
+      }
+    }
+  }
+  ABSL_ASSIGN_OR_RETURN(
+      auto reject,
+      db.Statement("INSERT INTO match_candidates VALUES (?,?,?,?,?)"));
+  ABSL_ASSIGN_OR_RETURN(
+      auto winner, db.Statement("INSERT INTO match_evidence VALUES (?,?,?,?)"));
+  for (const auto& row : primary.match_candidates()) {
+    if (row.reason) {
+      ABSL_RETURN_IF_ERROR(reject.BindInt64(row.address1)
+                               .BindInt64(row.address2)
+                               .BindText(row.algorithm)
+                               .BindDouble(row.score)
+                               .BindText(row.reason)
+                               .Execute());
+      reject.Reset();
+    } else {
+      ABSL_RETURN_IF_ERROR(winner.BindInt64(row.address1)
+                               .BindInt64(row.address2)
+                               .BindText(absl::StrCat("score:", row.algorithm))
+                               .BindDouble(row.score)
+                               .Execute());
+      winner.Reset();
+    }
+  }
+  // Only the recorded algorithm and trace are causal. Counts and shared
+  // attributes describe the final pair, even if no step consulted them.
+  for (const auto* statement :
+       {"CREATE INDEX function_metadata_pair ON "
+        "function_metadata(side,address,kind,name)",
+        "CREATE INDEX candidates_left ON match_candidates(address1)",
+        "CREATE INDEX candidates_right ON match_candidates(address2)",
+        "INSERT INTO match_evidence SELECT "
+        "address1,address2,'algorithm',a.name FROM function f JOIN "
+        "functionalgorithm a ON f.algorithm=a.id",
+        "INSERT INTO match_evidence SELECT "
+        "address1,address2,'matched_blocks',basicblocks FROM function",
+        "INSERT INTO match_evidence SELECT "
+        "address1,address2,'matched_edges',edges FROM function",
+        "INSERT INTO match_evidence SELECT "
+        "address1,address2,'matched_instructions',instructions FROM function",
+        "INSERT INTO match_evidence SELECT address1,address2,'assignment',via "
+        "FROM match_ambiguity",
+        "INSERT INTO match_evidence SELECT "
+        "f.address1,f.address2,'shared_attribute:'||p.name,p.value FROM "
+        "function f "
+        "JOIN function_metadata p ON p.side=1 AND p.address=f.address1 AND "
+        "p.kind='attribute' "
+        "JOIN function_metadata s ON s.side=2 AND s.address=f.address2 AND "
+        "s.kind='attribute' AND s.name=p.name AND s.value=p.value",
+        "CREATE INDEX evidence_pair ON match_evidence(address1,address2)"}) {
+    ABSL_RETURN_IF_ERROR(db.Execute(statement));
+  }
+  return absl::OkStatus();
+}
+}  // namespace
+
 absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
                                    const CallGraph& call_graph2,
                                    const FlowGraphs& flow_graphs1,
@@ -726,6 +859,7 @@ absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
                                            fixed_points));
         ABSL_RETURN_IF_ERROR(WriteAlgorithms());
         ABSL_RETURN_IF_ERROR(WriteMatches(fixed_points));
+        ABSL_RETURN_IF_ERROR(WriteExplanation(database_,call_graph1,call_graph2));
         // A temporary visual diff may have loaded just the selected pair.
         // Missing callees can hide differences in the expanded streams.
         if (!is_temporary_) {

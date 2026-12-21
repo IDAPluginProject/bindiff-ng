@@ -1,7 +1,7 @@
 """Opt-in global renames corroborated by matched instructions on both sides."""
 from collections import defaultdict
-from pathlib import Path
 
+from bindiff.binexport import read_binexport_bytes
 from bindiff.stack_names import (_instruction_addresses, is_generated_name,
                                  names_a_whole_variable)
 
@@ -91,7 +91,7 @@ def review_globals(database, secondary, ids):
                                               32: ida_nalt.retrieve_input_file_sha256()})
     if warning:
         raise ValueError(warning)
-    proto = BinExport2.FromString(Path(secondary).read_bytes())
+    proto = BinExport2.FromString(read_binexport_bytes(secondary))
     expected = database.files()[1].hash
     if not expected or expected.lower() != proto.meta_information.executable_id.lower():
         raise ValueError("Cannot verify secondary export identity")

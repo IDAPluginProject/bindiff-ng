@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "third_party/zynamics/bindiff/database_writer.h"
+#include "third_party/zynamics/bindiff/bindiff_metadata.pb.h"
 
 #include <chrono>
 #include <cstdint>
@@ -171,6 +172,14 @@ TEST_F(BinDiffTest, WritesRuntimeForBothMatchingLevels) {
   Diff(&context, GetDefaultMatchingSteps(),
        GetDefaultMatchingStepsBasicBlock());
   ASSERT_FALSE(fixed_points_.empty());
+  auto source = std::make_shared<BinaryMetadata>();
+  source->set_exporter_version("test-1");
+  auto* metadata = source->add_functions();
+  metadata->set_address(123);
+  (*metadata->mutable_attributes())["prototype"] = "void()";
+  metadata->add_features()->set_name("sample");
+  primary_->call_graph.metadata_source = source;
+  primary_->call_graph.RecordCandidate({123,456,"test",0.75,"tie"});
   const auto db_path = GetTestTempPath("algorithm_runtime.sqlite");
   ABSL_ASSERT_OK_AND_ASSIGN(auto writer, DatabaseWriter::Create(db_path));
   ASSERT_THAT(writer->Write(primary_->call_graph, secondary_->call_graph,
@@ -188,6 +197,20 @@ TEST_F(BinDiffTest, WritesRuntimeForBothMatchingLevels) {
   int levels = 0;
   stmt.Into(&levels);
   EXPECT_EQ(levels, 2);
+  ABSL_ASSERT_OK_AND_ASSIGN(auto proof, database.Statement(
+      "SELECT count(*) FROM match_evidence WHERE kind='algorithm'"));
+  ASSERT_THAT(proof.Execute(), IsOk());
+  int matches = 0;
+  proof.Into(&matches);
+  EXPECT_EQ(matches, fixed_points_.size());
+  ABSL_ASSERT_OK_AND_ASSIGN(auto audit, database.Statement(
+    "SELECT (SELECT count(*) FROM function_metadata WHERE side=1 AND address=123)"
+    "+(SELECT count(*) FROM match_candidates WHERE score=0.75 AND reason='tie')"
+    "+(SELECT count(*) FROM diff_provenance WHERE key='primary_exporter' AND value='test-1')"
+    "+(SELECT count(*) FROM review_history)"));
+  ASSERT_THAT(audit.Execute(), IsOk());
+  audit.Into(&matches);
+  EXPECT_EQ(matches, 4);
 }
 
 TEST_F(DatabaseWriterTest, AmbiguityBelongsToTheOriginalPair) {

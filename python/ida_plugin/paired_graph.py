@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
-from bindiff.binexport import _load_pb2
+from bindiff.binexport import _load_pb2, read_binexport_bytes
 
 
 @dataclass(frozen=True)
@@ -62,7 +62,7 @@ _index_lock = Lock()
 def _index(path, identity):
     """Keep the current pair warm, invalidate when an export is rewritten."""
     proto = _load_pb2().BinExport2()
-    proto.ParseFromString(path.read_bytes())
+    proto.ParseFromString(read_binexport_bytes(path))
     # Most entry instructions have an explicit address. Avoid expanding every
     # instruction in unrelated functions just to index graph entries.
     addresses = {}

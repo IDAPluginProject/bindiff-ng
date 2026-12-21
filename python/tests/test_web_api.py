@@ -190,7 +190,11 @@ def test_review_and_runtime_are_separate(request_web):
     assert request_web("/api/sync", sync)[0] == 400
     assert request_web("/api/stats", pair)[1] == stats
     assert request_web("/api/review", dict(pair, action="undo", revision=1))[0] == 200
-    assert request_web(graph)[1] == baseline
+    restored = request_web(graph)[1]
+    history = restored["evidence"].pop("history")
+    assert [action for action, _ in history] == ["remove", "undo:remove"]
+    assert baseline["evidence"].pop("history") == []
+    assert restored == baseline
     assert request_web("/api/calls", target)[0] == 200
     assert request_web("/api/sync", sync)[0] == 200
 

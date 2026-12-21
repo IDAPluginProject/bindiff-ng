@@ -212,12 +212,64 @@ TEST_F(FunctionHashTest, IndependentComponentsResolveLaterCallee) {
   ASSERT_TRUE(step.FindFixedPoints(nullptr, nullptr, left->flow_graphs,
                                    right->flow_graphs, context, steps, {&refs}));
   ASSERT_EQ(points.size(), 8);
+  ASSERT_EQ(left->call_graph.match_candidates().size(), 2);
+  for (const auto& decision : left->call_graph.match_candidates()) {
+    EXPECT_EQ(decision.reason, nullptr);
+    EXPECT_EQ(decision.address2, decision.address1 + 0x4000);
+    EXPECT_DOUBLE_EQ(decision.score, 3.5);
+  }
   const auto* caller = context.FixedPointByPrimary(0x1600);
   ASSERT_NE(caller, nullptr);
   EXPECT_EQ(caller->GetBasicBlockFixedPoints().size(), 1);
   EXPECT_STREQ(caller->ambiguity.via, "direct");
   EXPECT_EQ(caller->ambiguity.eligible_other_left, 0);
   EXPECT_EQ(caller->ambiguity.eligible_other_right, 0);
+  for (auto* input : {left.get(), right.get()}) {
+    for (auto* graph : input->flow_graphs) graph->ResetMatches();
+  }
+}
+
+TEST_F(FunctionHashTest, AssignmentRecordsEligibleRejectedPartner) {
+  auto make = [&](Address base, bool extra) {
+    auto candidate = [&](Address address, const char* label) {
+      BasicBlockBuilder block("entry");
+      for (auto target : {"a", "b", "c"}) {
+        block.AddInstructions({InstructionBuilder(absl::StrCat("call ", target))
+                                   .SetCallsFunction(target)});
+      }
+      return FunctionBuilder(address, label).SetHash(4).AddBasicBlocks({block});
+    };
+    DiffBinaryBuilder builder;
+    builder.AddFunctions({MakeFunction(base, "a", 1),
+                          MakeFunction(base + 0x100, "b", 2),
+                          MakeFunction(base + 0x200, "c", 3),
+                          candidate(base + 0x300, "x")});
+    if (extra) builder.AddFunctions({candidate(base + 0x400, "y")});
+    return builder.Build(cache_);
+  };
+  auto left = make(0x1000, false);
+  auto right = make(0x5000, true);
+  FixedPoints points;
+  MatchingContext context(left->call_graph, right->call_graph, left->flow_graphs,
+                          right->flow_graphs, points);
+  for (CallGraph::Vertex i = 0; i < 3; ++i) {
+    ASSERT_TRUE(context.AddFixedPoint(left->call_graph.GetFlowGraph(i),
+                                      right->call_graph.GetFlowGraph(i),
+                                      MatchingStep::kFunctionManualName).second);
+  }
+  MatchingStepCallGraphNeighbourAssignment step;
+  MatchingSteps steps = {&step};
+  ASSERT_TRUE(step.FindFixedPoints(nullptr, nullptr, left->flow_graphs,
+                                  right->flow_graphs, context, steps, {}));
+  const auto& decisions = left->call_graph.match_candidates();
+  ASSERT_EQ(decisions.size(), 2);
+  for (const auto& decision : decisions) {
+    EXPECT_DOUBLE_EQ(decision.score, 3.5);
+    EXPECT_EQ(decision.address1, 0x1300);
+    EXPECT_EQ(decision.reason == nullptr,
+              context.FixedPointByPrimary(0x1300)->GetSecondary()
+                      ->GetEntryPointAddress() == decision.address2);
+  }
   for (auto* input : {left.get(), right.get()}) {
     for (auto* graph : input->flow_graphs) graph->ResetMatches();
   }

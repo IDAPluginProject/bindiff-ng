@@ -23,8 +23,19 @@ def test_names_only_skips_all_non_name_writes(monkeypatch):
         for i, s, c in [(1, 1, 1), (2, .1, 1), (3, 1, 0), (4, 1, 1)]
     ]
     plugin.session = SimpleNamespace(controller=controller, is_open=True,
+                                     history=SimpleNamespace(active=lambda: True),
                                      selected_ids=(1, 2, 3, 4), note_ports=Mock())
-    rename = Mock(side_effect=[True, False])
+    # The current IDB differs from the diff, and SN_FORCE disambiguates a collision.
+    names = {1: "hand_edit", 4: "old"}
+    monkeypatch.setitem(sys.modules, "ida_name", SimpleNamespace(get_name=names.get))
+
+    def apply_name(ea, value):
+        if ea != 1:
+            return False
+        names[ea] = value + "_1"
+        return True
+
+    rename = Mock(side_effect=apply_name)
     monkeypatch.setattr(porting, "_ida_rename", rename)
     # No export file, type, stack or comment APIs are supplied.
     plugin._port_names_only()
@@ -33,4 +44,6 @@ def test_names_only_skips_all_non_name_writes(monkeypatch):
     written = controller.record_ported_names.call_args.args[0]
     assert [port.match_id for port in written] == [1]
     ledger = plugin.session.note_ports.call_args.args[0]
-    assert [entry.old_name for entry in ledger if entry.match_id == 1] == ["old"]
+    assert written[0].new_name == "new1_1"
+    assert ledger.entry(1).old_name == "hand_edit"
+    assert ledger.entry(1).new_name == "new1_1"

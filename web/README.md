@@ -14,6 +14,31 @@
 
 ## Exploring a result
 
+Open **Match inspector** to see the recorded decision, competing attempts,
+review events, and run details when available. IDA shows the same evidence
+under **Match evidence and review history**. Shared metadata and final block
+counts are observations. A matching step may never have consulted them.
+
+- Neighbour assignment scores each eligible edge by the number of matched
+  neighbours in agreement plus half the shorter-to-longer instruction count
+  ratio. One-to-one assignment can reject a locally higher score.
+- Code similarity records the best two scored partners in each direction
+  per round. Its score is twice the shared word count divided by the combined
+  word count, including repeats, after normalizing and expanding small helpers.
+  The best pair must be mutual, score at least 0.6 and beat both runners-up by
+  at least 0.02. The earlier identical-code pass does not calculate this score.
+- These scores have different units and are separate from confidence.
+  A rejected attempt can win in a later round. The trace retains at most
+  262,144 scored decisions per comparison. A warning indicates truncation.
+  The browser previews up to 64 rows per category and 512 characters per field.
+  Use `BinDiffDatabase.match_details(match_id)` for the full stored records.
+
+
+- Double-click a block to read it from the top, then pan through longer blocks.
+  Choose a font in the graph toolbar. **Hide NOPs** suppresses instruction rows
+  with the mnemonic `nop`, `nopw`, `nopl` or `nopq` in paired blocks. If the remaining
+  instructions are identical, their change highlights disappear too. Block
+  boundaries and edges stay visible. The browser remembers both display settings.
 - **Call graph** centers on the selected function. Expand callers or callees
   in place, or choose a matched row to move the selection in the workbench
   and any linked IDA. A dash indicates that only one side has that edge.
@@ -28,7 +53,8 @@
   downstream matches. Downstream counts can overlap. A dash means the
   measurement was unavailable.
 - **Review & unmatched** lets you confirm or remove the selected pair. Pick
-  an unmatched function on each side and use **Compare code** to inspect
+  one candidate for its **Primary flow graph** or **Secondary flow graph**,
+  or pick an unmatched function on each side and use **Compare code** to inspect
   their disassembly before adding a pair. Adding a pair holds the two functions fixed while the
   native matcher finds basic blocks and instructions using the original
   exports and the comparison’s block matching profile. Edits and undo history live alongside

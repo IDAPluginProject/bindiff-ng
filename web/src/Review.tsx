@@ -1,6 +1,7 @@
 import {useRef, useState} from 'react'
 import {Download, ListChecks, Redo2, Undo2, X} from 'lucide-react'
 import {request, type Match, type Result} from './main'
+import Graph, {type GraphData} from './Graph'
 import './review.css'
 
 type Candidate = {address:string; name:string}
@@ -51,13 +52,14 @@ export default function Review({result,match,refresh}:Props) {
   const [state,setState] = useState<ReviewState>()
   const [addresses,setAddresses] = useState<Preview>({primary:'',secondary:''})
   const [preview,setPreview] = useState<Preview>()
+  const [flow,setFlow] = useState<{side:Side; data:GraphData}>()
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
   const {primary,secondary,config_id} = result
   const selected = addresses.primary && addresses.secondary
   const confirmed = match?.confidence === 1 && match.algorithm.includes('manual')
 
-  async function run(action:string) {
+  async function run(action:string, graph_side?:Side) {
     setBusy(true)
     setError('')
     try {
@@ -67,9 +69,16 @@ export default function Review({result,match,refresh}:Props) {
       }
       const options = {
         method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({primary,secondary,config_id,action,revision:state?.revision,
+        body:JSON.stringify({primary,secondary,config_id,action,graph_side,revision:state?.revision,
           options:action==='add' ? result.options : undefined,
           match:match?.id,address_primary:addresses.primary,address_secondary:addresses.secondary})
+      }
+      setFlow(undefined)
+      setPreview(undefined)
+      if (graph_side) {
+        const primary = await request<GraphData['primary']>('/api/review',options)
+        setFlow({side:graph_side, data:{primary, secondary:{blocks:[],edges:[]}, pairs:[]}})
+        return
       }
       if(action==='preview') {
         setPreview(await request<Preview>('/api/review',options))
@@ -112,13 +121,16 @@ export default function Review({result,match,refresh}:Props) {
         <div className="review-sides">
           {(['primary','secondary'] as const).map(side=><Candidates key={side} side={side}
             rows={state[side]} address={addresses[side]} code={preview?.[side]}
-            choose={value=>{setAddresses({...addresses,[side]:value}); setPreview(undefined)}}/>)}
+            choose={value=>{setFlow(undefined); setAddresses({...addresses,[side]:value}); setPreview(undefined)}}/>)}
         </div>
         <div className="review-actions">
           <small>BinDiff matches blocks and instructions within the pair you choose.</small>
+          <button disabled={!addresses.primary} onClick={()=>run('preview','primary')}>Primary flow graph</button>
+          <button disabled={!addresses.secondary} onClick={()=>run('preview','secondary')}>Secondary flow graph</button>
           <button disabled={!selected} onClick={()=>run('preview')}>Compare code</button>
           <button disabled={!selected} className="primary" onClick={()=>run('add')}>Add match</button>
         </div>
+        {flow && <div style={{height:'48vh'}}><Graph data={flow.data} single={flow.side}/></div>}
       </fieldset>}
       {busy && <small role="status">Updating review…</small>}
     </dialog>

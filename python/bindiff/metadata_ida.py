@@ -263,6 +263,8 @@ def merge(into: BinaryMetadata, other: BinaryMetadata) -> BinaryMetadata:
             existing.attributes.setdefault(name, value)
 
     into.warnings.extend(other.warnings)
+    if not into.exporter_version:
+        into.exporter_version = other.exporter_version
     if not into.executable_id:
         into.executable_id = other.executable_id
     into.functions.sort(key=lambda function: function.address)

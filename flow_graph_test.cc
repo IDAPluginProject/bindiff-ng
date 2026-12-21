@@ -101,6 +101,39 @@ TEST(RepeatedOffsetTest, IgnoresStackSlotsAndAddresses) {
   EXPECT_EQ(ReadOffset("ebx", {0x10030, 0x10030}), 0);
 }
 
+TEST(FlowGraphReadTest, DisjointRangesFollowExportOrder) {
+  BinExport2 proto;
+  proto.add_mnemonic()->set_name("mov");
+  proto.mutable_call_graph()->add_vertex()->set_address(0x1000);
+  auto* graph = proto.add_flow_graph();
+  graph->set_entry_basic_block_index(0);
+  graph->add_basic_block_index(0);
+  for (int address : {0x1000, 0x2000, 0x3000, 0}) {
+    auto* instruction = proto.add_instruction();
+    if (address) instruction->set_address(address);
+    instruction->set_raw_bytes("x");
+    instruction->set_mnemonic_index(0);
+  }
+  auto* block = proto.add_basic_block();
+  block->add_instruction_index()->set_begin_index(0);
+  auto* range = block->add_instruction_index();
+  range->set_begin_index(2);
+  range->set_end_index(4);
+  block->add_instruction_index()->set_begin_index(1);
+  CallGraph calls;
+  ASSERT_TRUE(calls.Read(proto, "ranges.BinExport").ok());
+  Instruction::Cache cache;
+  auto flow = FlowGraph::FromProto(proto, *graph, calls, cache);
+  ASSERT_TRUE(flow.ok()) << flow.status();
+  auto [it, end] = (*flow)->GetInstructions(0);
+  for (auto address : {0x1000, 0x3000, 0x3001, 0x2000}) {
+    ASSERT_NE(it, end);
+    EXPECT_EQ(it->GetAddress(), address);
+    ++it;
+  }
+  EXPECT_EQ(it, end);
+}
+
 TEST(MatchedOperandTest, IndexedDisplacementAndRelocations) {
   using Expr = BinExport2::Expression;
   BinExport2 proto;

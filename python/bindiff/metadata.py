@@ -204,6 +204,8 @@ class BinaryMetadata:
     functions: List[FunctionMetadata] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
 
+    exporter_version: str = ""
+
     def descriptors(self) -> List[dict]:
         """Summarises which features are present and how many carry them.
 
@@ -376,6 +378,7 @@ def to_proto(metadata: BinaryMetadata):
     proto.binexport_sha256 = metadata.binexport_sha256
     proto.executable_id = metadata.executable_id
     proto.producer = metadata.producer
+    proto.exporter_version = metadata.exporter_version
     proto.warnings.extend(metadata.warnings)
 
     for descriptor in metadata.descriptors():
@@ -417,6 +420,7 @@ def from_proto(proto) -> BinaryMetadata:
     metadata = BinaryMetadata(binexport_sha256=proto.binexport_sha256,
                               executable_id=proto.executable_id,
                               producer=proto.producer,
+                              exporter_version=proto.exporter_version,
                               warnings=list(proto.warnings))
     for message in proto.functions:
         function = FunctionMetadata(address=message.address,

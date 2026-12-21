@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ida_plugin.porting import PortLedger
+from ida_plugin.name_history import NameHistory
 from ida_plugin.ui_logic import (STATE_PORTED, STATE_REPLACED, DiffProgress,
                                  MatchRow, rows_from_database)
 
@@ -161,6 +162,8 @@ class DiffSession:
         # A fresh ledger, not a cleared one: what a previous result's port did
         # says nothing about this one's rows, and the ids collide.
         self.ledger = PortLedger()
+        self.history = NameHistory(self._controller.database)
+        self.history.attach(self.ledger)
         self.selected_ids = ()
         self.chosen_unmatched = {0: None, 1: None}
         self._rows = None
@@ -310,6 +313,8 @@ class DiffSession:
     def unmatch(self, ids: Sequence[int]) -> int:
         ids = list(ids)
         count = self._controller.delete_matches(ids)
+        for match_id in ids:
+            self.ledger.forget(match_id)
         # Deselect what no longer exists before anyone redraws on it.
         self.set_selection(tuple(i for i in self.selected_ids if i not in ids))
         self._edited(count, ids)
@@ -339,17 +344,18 @@ class DiffSession:
         """
         ids: List[int] = []
         for entry in ledger_delta:
-            self.ledger.record(entry)
             ids.append(entry.match_id)
         written = []
         for match_id in ids:
-            entry = self.ledger.entry(match_id)
-            if entry is None:
-                continue
+            entry = ledger_delta.entry(match_id)
+            previous = self.ledger.entry(match_id)
+            if entry.reversible or not previous or not previous.reversible:
+                self.ledger.record(entry)
             if entry.outcome in (STATE_PORTED, STATE_REPLACED) or entry.comments_written:
                 written.append(match_id)
         if written:
             self._controller.mark_imported(written)
+        self.history.record(ledger_delta)
         self.ported.emit(self.ledger)
         # Every entry is new information for the State column -- "skipped" as
         # much as "ported" -- so the rows are rebuilt and announced either
@@ -363,8 +369,20 @@ class DiffSession:
         else:
             self.matches_changed.emit(tuple(ids))
 
+    def checked_reversal(self, match_id, current_name):
+        reverse = self.ledger.reversal(match_id)
+        if not reverse or reverse.old_name != current_name:
+            return None
+        if not self.history.active():
+            return None
+        stack = self.history.stack(match_id)
+        if not stack or stack[-1].address != reverse.address:
+            return None
+        return reverse
+
     def forget_port(self, match_id: int) -> None:
         self.ledger.forget(match_id)
+        self.history.pop(match_id, self.ledger)
         self._edited(1, [match_id])
 
     def save(self) -> None:
@@ -375,6 +393,8 @@ class DiffSession:
 
     def revert(self) -> None:
         self._controller.revert()
+        self.ledger = PortLedger()
+        self.history.attach(self.ledger)
         self.edits = 0
         self._rows = None
         self._refresh_meta()

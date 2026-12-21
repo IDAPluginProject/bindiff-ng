@@ -57,14 +57,15 @@ def test_neighbors_reuse_export_until_replaced(tmp_path, monkeypatch):
         graph.edge.add(source_vertex_index=0, target_vertex_index=1)
     path = tmp_path / "calls.BinExport"
     path.write_bytes(proto.SerializeToString())
-    original = Path.read_bytes
+    from bindiff import web_calls
+    original = web_calls.read_binexport_bytes
     reads = []
 
     def read(file):
         reads.append(file)
         return original(file)
 
-    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(web_calls, "read_binexport_bytes", read)
     assert _neighbors(path, 1)[1:] == (set(), {2})
     assert _neighbors(path, 2)[1:] == ({1}, set())
     assert reads == [path]

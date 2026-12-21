@@ -127,3 +127,6 @@ h2 { font-size:15px; font-weight:600; overflow-wrap:anywhere }
 .inspector td, .inspector th { padding:5px 0; border-bottom:1px solid var(--edge); overflow-wrap:anywhere }
 .inspector :is(td,th):last-child { text-align:right; font-variant-numeric:tabular-nums }
 .inspector p { margin:8px 0; color:var(--muted) }
+.evidence-rows { margin:10px 0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.evidence-rows div { padding:4px 0; border-bottom:1px solid var(--edge) }
+.evidence-rows button { margin-top:5px; font-size:12px; padding:3px 8px }

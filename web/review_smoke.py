@@ -38,6 +38,14 @@ def exercise(page, url):
         address = row["address_" + side]
         page.get_by_label("Search unmatched " + side).fill(address)
         page.get_by_label(side.title() + " candidates").select_option(address)
+        click(side.title() + " flow graph")
+        graph = page.get_by_label(side.title() + " control flow")
+        expect(graph.locator(".cfg-node").first).to_be_visible()
+        graph.get_by_label("Graph font").select_option("Consolas")
+        expect(graph.locator("svg").first).to_have_css("font-family", "Consolas, monospace")
+        before = graph.locator("output").inner_text()
+        graph.locator(".cfg-node").first.dblclick()
+        expect(graph.locator("output")).not_to_have_text(before)
     click("Compare code")
     for side in ("Primary", "Secondary"):
         expect(page.get_by_label(side + " disassembly")).to_contain_text("0x")

@@ -24,8 +24,9 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from pathlib import Path
 from typing import List, Optional
+
+from bindiff.binexport import read_binexport_bytes
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8710
@@ -150,7 +151,7 @@ class BinDiffClient:
         The id is the digest of the contents, so uploading the same export
         twice is free on the second attempt -- the service already has it.
         """
-        return self.upload(Path(path).read_bytes())
+        return self.upload(read_binexport_bytes(path))
 
     def functions(self, export_id: str) -> List[dict]:
         return self._request("GET", f"/functions/{export_id}")["functions"]

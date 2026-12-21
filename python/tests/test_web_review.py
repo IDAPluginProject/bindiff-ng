@@ -40,6 +40,8 @@ def test_review(tmp_path, pair):
     with pytest.raises(ValueError):
         review("add", revision=0, **addresses)
     assert reviewed_path(original) == original
+    with pytest.raises(ValueError, match="unmatched"):
+        review("preview", graph_side="primary", **addresses)
     review("confirm", revision=0, match=row.id)
     with BinDiffDatabase.open(str(reviewed_path(original))) as db:
         assert db.match_by_id(row.id).manual
@@ -48,6 +50,11 @@ def test_review(tmp_path, pair):
     removed = review("remove", revision=1, match=row.id)
     assert addresses["address_primary"] in [c["address"] for c in removed["primary"]]
     assert addresses["address_secondary"] in [c["address"] for c in removed["secondary"]]
+    for side in ("primary", "secondary"):
+        key = "address_" + side
+        graph = review("preview", graph_side=side, **{key: addresses[key]})
+        assert addresses[key] in {block["address"] for block in graph["blocks"]}
+    assert review("list")["revision"] == removed["revision"]
     preview = review("preview", **addresses)
     assert preview["primary"] and preview["secondary"]
     added = review("add", revision=2, **addresses)
@@ -346,7 +353,6 @@ def test_workbench_reuses_comparison_for_first_edit(tmp_path, pair):
 
 def test_undo_removal_restores_hidden_ambiguity():
     import sqlite3
-    from types import SimpleNamespace
     from bindiff.web_review import _snapshot, _replay
     from bindiff.database import BinDiffDatabase
     from bindiff.web_api import _ambiguities
@@ -367,9 +373,28 @@ def test_undo_removal_restores_hidden_ambiguity():
     """)
     snapshot = _snapshot(sql, 1)
     sql.execute("DELETE FROM function")
-    _replay(SimpleNamespace(_connection=sql), "remove", 1, snapshot, True)
     database = BinDiffDatabase(sql, ":memory:", False)
+    _replay(database, "remove", 1, snapshot, True)
     assert _ambiguities(database) == {}
     sql.execute("UPDATE function SET algorithm=1")
     assert _ambiguities(database)[1]["eligible_other_left"] == 1
     sql.close()
+
+
+def test_browser_preserves_noncontiguous_block_order(tmp_path):
+    from bindiff.binexport import _load_pb2
+    from bindiff.web_api import _side
+    from ida_plugin.paired_graph import load_graph
+
+    path = tmp_path / "merged.BinExport"
+    proto = _load_pb2().BinExport2()
+    proto.mnemonic.add(name="mov")
+    for address in (100, 200, 300):
+        proto.instruction.add(address=address, raw_bytes=b"x")
+    block = proto.basic_block.add()
+    block.instruction_index.add(begin_index=2)
+    block.instruction_index.add(begin_index=0, end_index=2)
+    proto.flow_graph.add(entry_basic_block_index=0, basic_block_index=[0])
+    path.write_bytes(proto.SerializeToString())
+    graph = _side(load_graph(path, 300), set())
+    assert [line["address"] for line in graph["blocks"][0]["lines"]] == ["0x12c", "0x64", "0xc8"]

@@ -433,8 +433,7 @@ class PortLedger:
 
     "Renamed 9 function(s)" dropped the interesting case. Each row here is
     addressable, and a ported or replaced name can be reversed one at a time
-    -- the undo that ships before real undo exists. Session-only: the
-    .BinDiff has one flag (commentsported) and the schema is not extended.
+    via the IDB-backed NameHistory, without extending the .BinDiff schema.
     """
 
     def __init__(self) -> None:
@@ -485,7 +484,7 @@ class PortLedger:
     def reversal(self, match_id: int) -> Optional[SymbolPort]:
         """The port that would put the old name back, or None.
 
-        Only a name this session actually wrote can be taken back, which is
+        Only a name the plugin actually wrote can be taken back, which is
         what `reversible` decides -- offering to "undo" a row nothing was
         written to would write a name that was never there.
         """

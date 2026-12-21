@@ -487,6 +487,22 @@ bool MatchingStepCallGraphNeighbourAssignment::FindFixedPoints(
       pending.push_back({&fixed_point, static_cast<int>(agreements.at(row).at(column))});
     }
   }
+  // Visit only scored edges, in stable order even when the trace fills.
+  for (int row = 0; row < static_cast<int>(left.size()); ++row) {
+    auto found = agreements.find(row);
+    if (found == agreements.end()) continue;
+    std::vector<int> columns;
+    for (const auto& edge : found->second) columns.push_back(edge.first);
+    std::sort(columns.begin(), columns.end());
+    for (int column : columns) {
+      context.primary_call_graph_.RecordCandidate({
+          left[row]->GetEntryPointAddress(), right[column]->GetEntryPointAddress(),
+          "function: call graph neighbour assignment", found->second.at(column),
+          MatchedCounterpart(left[row]) == right[column]
+              ? nullptr : "Not selected by one-to-one assignment"});
+    }
+    if (context.primary_call_graph_.candidates_truncated()) break;
+  }
   for (const auto& [point, votes] : pending) {
     FindFixedPointsBasicBlock(point, &context, default_steps);
     UpdateFixedPointConfidence(*point);

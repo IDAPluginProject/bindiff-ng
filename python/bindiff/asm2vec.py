@@ -159,11 +159,10 @@ class FunctionCode:
 
 def read_functions(binexport_path: str) -> Dict[int, FunctionCode]:
     """Tokenises every function in an export, keyed by entry point address."""
-    from bindiff.binexport import _load_pb2
+    from bindiff.binexport import _load_pb2, read_binexport_bytes
 
     proto = _load_pb2().BinExport2()
-    with open(binexport_path, "rb") as handle:
-        proto.ParseFromString(handle.read())
+    proto.ParseFromString(read_binexport_bytes(binexport_path))
 
     # Instruction addresses are delta-encoded, so resolving the entry point of
     # each flow graph means one pass over the whole instruction table.

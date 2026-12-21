@@ -31,3 +31,9 @@
 .cfg-overview { position:absolute; bottom:10px; right:8px; width:34px; height:min(35%,160px); cursor:ns-resize; background:#0d1117ec; box-shadow:0 0 0 4px #0d1117ec; }
 .cfg-overview canvas { width:100%; height:100%; display:block }
 .cfg-overview div { position:absolute; width:100%; min-height:3px; outline:1px solid #52d9e7; background:#52d9e72b }
+.cfg-sides span:only-child { width:100% }
+.cfg-bar { flex-wrap:wrap }
+.cfg-bar select { width:92px; font:inherit; background:#10151d; color:inherit; border:1px solid #334050; border-radius:4px; padding:4px }
+.cfg-bar label { display:flex; align-items:center; white-space:nowrap }
+@container (max-width:760px) { .cfg-bar small { display:none } }
+@container (max-width:560px) { .cfg-bar span { display:none } }

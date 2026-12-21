@@ -14,6 +14,8 @@
 
 #include "third_party/zynamics/bindiff/differ.h"
 
+#include <filesystem>
+#include <fstream>
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
@@ -496,6 +498,17 @@ INSTANTIATE_TEST_SUITE_P(
 // A binary can have no flow graph edges at all, e.g. if every function is a
 // single basic block without calls. Both sides then have nothing to disagree
 // about, so the edge term should count as a match instead of capping the score.
+TEST(BinExportSizeTest, RejectsOversizedMessageBeforeParsing) {
+  const auto path = std::filesystem::path(testing::TempDir()) /
+                    "oversized-test.BinExport";
+  std::ofstream(path, std::ios::binary).close();
+  std::filesystem::resize_file(path, 2147483648ULL);
+  const auto status = CheckBinExportSize(path.string());
+  std::filesystem::remove(path);
+  EXPECT_EQ(status.code(), absl::StatusCode::kResourceExhausted);
+  EXPECT_THAT(status.message(), testing::HasSubstr("protobuf limit"));
+}
+
 TEST(SimilarityScoreTest, NoFlowGraphEdgesOnEitherSide) {
   Counts counts;
   counts[Counts::kFunctionsPrimaryNonLibrary] = 1;

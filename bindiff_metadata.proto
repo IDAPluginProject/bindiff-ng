@@ -134,6 +134,9 @@ message FunctionMetadata {
 }
 
 message BinaryMetadata {
+  // Version of the tool that wrote the original BinExport, when known.
+  string exporter_version = 7;
+
   // SHA-256 of the .BinExport this describes. A sidecar must be refused if it
   // does not match: silently pairing metadata with the wrong export would
   // produce confident, wrong matches, which is worse than no metadata.

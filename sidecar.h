@@ -16,6 +16,7 @@
 #define SIDECAR_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,8 @@
 #include "third_party/zynamics/binexport/util/types.h"
 
 namespace security::bindiff {
+
+class BinaryMetadata;
 
 // Per-function feature values read from a metadata sidecar, indexed for lookup
 // by entry point address.
@@ -39,6 +42,8 @@ namespace security::bindiff {
 // and dropped rather than stored, because nothing consumes them yet.
 class FeatureIndex {
  public:
+  // Preserve the original, unnormalized payload for result export.
+  std::shared_ptr<const BinaryMetadata> source;
   using KeySet = std::vector<uint64_t>;
   // Normalised on the way in, so cosine similarity is a plain dot product and
   // no consumer has to remember to divide.

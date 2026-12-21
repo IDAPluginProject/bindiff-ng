@@ -235,6 +235,7 @@ absl::StatusOr<FeatureIndex> LoadSidecar(const std::string& binexport_path,
       }
     }
   }
+  index.source = std::make_shared<BinaryMetadata>(std::move(metadata));
   return index;
 }
 

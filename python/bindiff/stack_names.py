@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Dict, List
+
+from bindiff.binexport import read_binexport_bytes
 
 # IDA's own naming for stack slots and arguments, plus the other auto-generated
 # prefixes that can appear in an operand. A name matching these was invented by
@@ -124,7 +125,7 @@ def read_stack_names(binexport_path, include_generated: bool = False
     from bindiff._pb import binexport2_pb2
 
     proto = binexport2_pb2.BinExport2()
-    proto.ParseFromString(Path(binexport_path).read_bytes())
+    proto.ParseFromString(read_binexport_bytes(binexport_path))
     addresses = _instruction_addresses(proto)
 
     found: List[StackName] = []

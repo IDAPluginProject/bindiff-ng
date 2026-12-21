@@ -421,7 +421,66 @@ class BinDiffDatabase:
             reasons.append("No matched blocks were recorded.")
         evidence = dict(blocks=sorted(counts.items(), key=lambda x: (-x[1], x[0])),
                         review=reasons)
+        evidence.update(self.match_details(match_id, preview=True))
         return (evidence, pairs) if with_pairs else evidence
+
+    def match_details(self, match_id: int, *, preview=False) -> dict:
+        """Optional NG records for a pair. Absent tables contribute no keys.
+
+        The inspector asks for bounded previews. The default returns all stored
+        values, including configuration and serialized feature vectors.
+        """
+        sql = self._connection
+        tables = {name for (name,) in sql.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+            "('match_evidence','match_candidates','function_metadata',"
+            "'diff_provenance','review_history')")}
+        if not tables:
+            return {}
+        row = sql.execute("SELECT f.address1,f.address2,a.name FROM function f "
+                          "LEFT JOIN functionalgorithm a ON a.id=f.algorithm WHERE f.id=?",
+                          (match_id,)).fetchone()
+        if not row:
+            return {}
+        left, right, algorithm = row
+        pair = (left, right)
+        result = {}
+        limit = " LIMIT 64" if preview else ""
+
+        def field(name):
+            if not preview:
+                return name
+            return (f"CASE WHEN length({name})>512 THEN substr({name},1,512)||'…' "
+                    f"ELSE {name} END")
+
+        # A replacement can have exactly the original addresses or row ID.
+        # Original engine evidence must not be presented as a manual decision.
+        if algorithm and "manual" not in algorithm:
+            if "match_evidence" in tables:
+                result["facts"] = [tuple(r) for r in sql.execute(
+                    f"SELECT {field('kind')},{field('value')} FROM match_evidence "
+                    "WHERE address1=? AND address2=? ORDER BY kind" + limit, pair)]
+            if "match_candidates" in tables:
+                result["candidates"] = [
+                    (hex(_to_unsigned(a)), hex(_to_unsigned(b)), step, score, reason)
+                    for a, b, step, score, reason in sql.execute(
+                        f"SELECT address1,address2,{field('algorithm')},score,{field('reason')} "
+                        "FROM match_candidates WHERE address1=? OR address2=? "
+                        "ORDER BY score DESC,address1,address2" + limit, pair)]
+        if "function_metadata" in tables:
+            result["metadata"] = [tuple(r) for r in sql.execute(
+                f"SELECT side,{field('name')},{field('kind')},{field('value')} "
+                "FROM function_metadata WHERE (side=1 AND address=?) OR (side=2 AND address=?) "
+                "ORDER BY kind,side,name" + limit, pair)]
+        if "diff_provenance" in tables:
+            result["provenance"] = dict(sql.execute(
+                f"SELECT {field('key')},{field('value')} FROM diff_provenance ORDER BY key" + limit))
+        if "review_history" in tables and "address1" in {
+                r[1] for r in sql.execute("PRAGMA table_info(review_history)")}:
+            result["history"] = [tuple(r) for r in sql.execute(
+                f"SELECT {field('action')},{field('created')} FROM review_history "
+                "WHERE address1=? AND address2=? ORDER BY id DESC" + limit, pair)][::-1]
+        return result
 
     def basic_block_matches(self, match_id: int) -> List[tuple]:
         """Matched basic block pairs for one function match.
@@ -542,9 +601,25 @@ class BinDiffDatabase:
         fields.extend([1.0, 1.0, 0, algorithm_id, 0, 0, 0, 0, 0])
         placeholders = ",".join("?" * len(fields))
         self._connection.execute(f"INSERT INTO function VALUES ({placeholders})", fields)
+        self._record_review("add", [next_id])
         return self.find_match(primary=primary_address)
 
-    def delete_matches(self, ids: Sequence[int]) -> int:
+    def _record_review(self, action, ids):
+        """Append address-based decisions in the same transaction as the edit."""
+        sql = self._connection
+        if not sql.in_transaction:
+            sql.execute("BEGIN")
+        sql.execute("""CREATE TABLE IF NOT EXISTS review_history(
+            id INTEGER PRIMARY KEY, action TEXT NOT NULL, address1 INTEGER NOT NULL,
+            address2 INTEGER NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        sql.execute("CREATE INDEX IF NOT EXISTS review_history_pair ON review_history(address1,address2)")
+        if ids:
+            marks = ",".join("?" * len(ids))
+            sql.execute("INSERT INTO review_history(action,address1,address2) "
+                        f"SELECT ?,address1,address2 FROM function WHERE id IN ({marks})",
+                        [action, *ids])
+
+    def delete_matches(self, ids: Sequence[int], *, _event="remove") -> int:
         """Deletes matches by row id, with their basic block and instruction
         rows. Returns how many were deleted."""
         self._require_writable()
@@ -552,6 +627,7 @@ class BinDiffDatabase:
         if not ids:
             return 0
         placeholders = ",".join("?" * len(ids))
+        self._record_review(_event, ids)
         # instruction -> basicblock -> function, so unwind in that order;
         # sqlite does not enforce these foreign keys by default.
         self._connection.execute(
@@ -564,7 +640,7 @@ class BinDiffDatabase:
             f"DELETE FROM function WHERE id IN ({placeholders})", ids)
         return cursor.rowcount
 
-    def confirm_matches(self, ids: Sequence[int]) -> int:
+    def confirm_matches(self, ids: Sequence[int], *, _event="confirm") -> int:
         """Marks matches as manually confirmed: full confidence against the
         manual algorithm. Returns how many rows changed."""
         self._require_writable()
@@ -573,6 +649,7 @@ class BinDiffDatabase:
             return 0
         algorithm_id = self._manual_algorithm_id()
         placeholders = ",".join("?" * len(ids))
+        self._record_review(_event, ids)
         cursor = self._connection.execute(
             f"UPDATE function SET confidence = 1.0, algorithm = ? "
             f"WHERE id IN ({placeholders})", [algorithm_id] + ids)

@@ -1884,6 +1884,15 @@ TEST_F(CodeSimilarityStepTest, MatchesTheMostSimilarCode) {
       Match<MatchingStepCodeSimilarity>(primary, secondary),
       ::testing::ElementsAre(::testing::Pair(0x1000, 0x6000),
                              ::testing::Pair(0x2000, 0x5000)));
+  int accepted = 0;
+  for (const auto& row : primary.call_graph().match_candidates()) {
+    if (row.reason) continue;
+    EXPECT_STREQ(row.algorithm, "function: code similarity");
+    EXPECT_DOUBLE_EQ(row.score, 5.0 / 6);
+    EXPECT_EQ(row.address2, row.address1 == 0x1000 ? 0x6000 : 0x5000);
+    ++accepted;
+  }
+  EXPECT_EQ(accepted, 2);
 }
 
 TEST_F(CodeSimilarityStepTest, LeavesWhatItCannotTellApart) {
@@ -1893,6 +1902,15 @@ TEST_F(CodeSimilarityStepTest, LeavesWhatItCannotTellApart) {
                           {0x6000, {kA, kB, kC, kD, kY, kRet}}});
   EXPECT_THAT(Match<MatchingStepCodeSimilarity>(primary, secondary),
               ::testing::IsEmpty());
+  const auto& trace = primary.call_graph().match_candidates();
+  ASSERT_EQ(trace.size(), 2);
+  EXPECT_EQ(trace[0].address1, 0x1000);
+  EXPECT_EQ(trace[0].address2, 0x5000);
+  EXPECT_EQ(trace[1].address2, 0x6000);
+  EXPECT_DOUBLE_EQ(trace[0].score, 5.0 / 6);
+  EXPECT_DOUBLE_EQ(trace[1].score, trace[0].score);
+  EXPECT_STREQ(trace[0].reason, "Insufficient primary margin");
+  EXPECT_STREQ(trace[1].reason, "Primary runner-up");
 }
 
 TEST_F(CodeSimilarityStepTest, PairsTheSameCodeInAddressOrder) {

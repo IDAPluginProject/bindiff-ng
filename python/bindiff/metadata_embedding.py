@@ -57,11 +57,10 @@ def function_mnemonics(binexport_path: str) -> Dict[int, Counter]:
     whole instruction table is walked once to resolve them, exactly as
     binexport.read_function_details does.
     """
-    from bindiff.binexport import _load_pb2
+    from bindiff.binexport import _load_pb2, read_binexport_bytes
 
     proto = _load_pb2().BinExport2()
-    with open(binexport_path, "rb") as handle:
-        proto.ParseFromString(handle.read())
+    proto.ParseFromString(read_binexport_bytes(binexport_path))
 
     mnemonics = [m.name for m in proto.mnemonic]
 

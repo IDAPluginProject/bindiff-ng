@@ -31,8 +31,8 @@ a plausible match into a misleading name.
 
 ## Get started
 
-- **For the released workbench**, install `bindiff-plugin-v8.6.0.zip` from
-  [v8.6.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.6.0)
+- **For the released workbench**, install `bindiff-plugin-v8.7.0.zip` from
+  [v8.7.0](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.7.0)
   with IDA's plugin manager or [build from source](#build-from-source).
   The release also provides CPython 3.10+ wheels for standalone use and
   platform-specific BinExport plugins.
@@ -63,7 +63,7 @@ a project and remove that directory after stopping the server to clear it.
 
 Choose [the GCC export](fixtures/insider/insider_gcc.BinExport) as A and
 [the LCC export](fixtures/insider/insider_lcc.BinExport) as B. Click
-**Compare**, then search for `_simplify_path`. In 8.6.0 the comparison
+**Compare**, then search for `_simplify_path`. In 8.7.0 the comparison
 returns 105 matches. The selected pair is `sub_401384` ↔ `_simplify_path`.
 
 [![Side-by-side control flow with changed operands in amber and an unpaired jump at 0x401398 in red](docs/images/insider-graphs.png)](docs/images/insider-graphs.png)
@@ -113,6 +113,12 @@ and edit matches with persistent undo and redo. Review edits live in a local
 copy. Adding a pair runs native block and instruction matching within it.
 Choose **Download .BinDiff** to reopen the reviewed matches in IDA.
 The original engine result and the IDB stay unchanged.
+
+To inspect a function without a counterpart, select just one candidate in
+**Review & unmatched** and open **Primary flow graph** or **Secondary flow graph**.
+Double-click a block to zoom to its first instructions. The font dropdown
+and **Hide NOPs** in paired graphs change the display only. Scores, matches
+and downloaded results stay intact.
 
 See the [feature checklist and browser test commands](web/README.md) for
 the current scope, including which operations still require IDA.
@@ -362,7 +368,7 @@ with TemporaryDirectory() as directory:
             print(count, algorithm)
 ```
 
-With the 8.6.0 defaults, the example finds 105 matches, including 66 by
+With the 8.7.0 defaults, the example finds 105 matches, including 66 by
 name hash and 18 by address sequence. For a build pipeline, keep the
 database as an artifact and compare the breakdown across releases. A sudden
 increase in positional matches is a reason to inspect a sample before
@@ -370,7 +376,7 @@ transferring names.
 
 ### Choose matching steps and measure them headlessly
 
-Install the [8.6.0 wheel](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.6.0)
+Install the [8.7.0 wheel](https://github.com/mahmoudimus/bindiff-ng/releases/tag/v8.7.0)
 for your platform and run this from the repository root. The bundled exports
 need no IDA installation. Each worker gets its own configuration, so you can
 compare presets without changing your IDA settings or calling `set_config`.
@@ -431,7 +437,7 @@ result for later review, write `output` outside the temporary directory.
 
 ### Control subgroup forwarding
 
-Install the 8.6.0 wheel or [build the extension](#python-bindings-and-ida-plugin)
+Install the 8.7.0 wheel or [build the extension](#python-bindings-and-ida-plugin)
 and use `PYTHONPATH=python`. Run this example from the repository root. It passes unmatched groups of callers or callees
 to address sequence without enabling code similarity.
 
@@ -508,6 +514,50 @@ The [database API](python/bindiff/database.py) opens read-only by default.
 Writable sessions support manual pairing, verification, deletion, commit
 and rollback. Use `db.instruction_matches(pair.id)` to map individual
 instruction addresses within a matched function.
+
+### Why did those functions match?
+
+Open a result after the original comparison has finished. Choose a pair and
+check which step matched it, which other candidates competed and whether
+anyone subsequently edited that pair.
+
+```python
+from bindiff import BinDiffDatabase
+
+with BinDiffDatabase.open("build/sample/insider_gcc_vs_insider_lcc.BinDiff") as db:
+    pair = db.matches()[0]
+    print(pair.name_primary, pair.name_secondary, pair.algorithm)
+    details = db.match_details(pair.id)
+    for kind, value in details.get("facts", []):
+        print(kind, value)
+    for left, right, step, score, reason in details.get("candidates", []):
+        print(left, right, step, score, reason)
+    for action, when in details.get("history", []):
+        print(when, action)
+```
+
+Older files still open. Each optional SQLite table contributes a key when
+available. `db.match_details()` returns the full stored values.
+`db.match_evidence()` includes block counts and review hints alongside a
+preview of up to 64 records per category and 512 characters per text field.
+
+| Table | Python key | What survives reopening |
+| --- | --- | --- |
+| `function_metadata` | `metadata` | Side (1 or 2), feature name, kind and value from the supplied sidecars. These can include prototypes, frame layouts, imports and serialized feature vectors. |
+| `match_evidence` | `facts` | Recorded matching step, matched counts and supporting observations. A shared attribute alone doesn't prove the step used it. |
+| `match_candidates` | `candidates` | Recorded competitors involving either address, with matcher-specific scores and rejection reasons. Scores from different algorithms may use different scales. |
+| `diff_provenance` | `provenance` | Run configuration, step order, engine version, input hashes and exporter versions when available. Check `candidates_truncated` for capture limits. |
+| `review_history` | `history` | Address-pair decisions, including additions, confirmations, removals and browser undo/redo. Migrated reviews can lack timestamps. |
+
+A manual match can reuse an engine pair's addresses. Both Python readers
+hide the original facts and candidates while that pair is manual. Browser
+undo can restore them. The original run configuration and sidecar values
+remain snapshots even if the IDB changes.
+
+**Before sharing a download**, check the stored metadata. The file can
+include proprietary symbol names, prototypes, configuration and review
+decisions, even for removed matches. Browser undo snapshots and the undo
+cursor stay local.
 
 ### Choose how to integrate
 

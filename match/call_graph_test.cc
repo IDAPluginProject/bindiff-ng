@@ -14,6 +14,7 @@
 
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 
+#include <chrono>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
@@ -28,6 +29,8 @@
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/instruction.h"
 #include "third_party/zynamics/bindiff/match/function_call_graph_edges_proximity_mdindex.h"
+#include "third_party/zynamics/bindiff/match/function_call_graph_edges_mdindex.h"
+#include "third_party/zynamics/binexport/binexport2.pb.h"
 #include "third_party/zynamics/bindiff/test_util.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
@@ -83,6 +86,69 @@ FunctionBuilder MakeFunction(Address entry_point, const char* name,
   }
   entry.AddInstructions({InstructionBuilder("ret")});
   return FunctionBuilder(entry_point, name).AddBasicBlocks({entry});
+}
+
+// Opt in with --gtest_also_run_disabled_tests and an exact filter.
+// Exercises the native index at issue #96 scale with synthetic bodies.
+TEST(EdgeFeatureScaleTest, DISABLED_MillionFunctionBenchmark) {
+  constexpr int kVertices = 1260000;
+  constexpr int kEdges = 9900000;
+  BinExport2 proto;
+  auto* cg = proto.mutable_call_graph();
+  cg->mutable_vertex()->Reserve(kVertices);
+  cg->mutable_edge()->Reserve(kEdges);
+  for (int i = 0; i < kVertices; ++i) {
+    cg->add_vertex()->set_address(0x1000 + i * 16);
+  }
+  for (int i = 0; i < kEdges; ++i) {
+    auto* edge = cg->add_edge();
+    edge->set_source_vertex_index(i % kVertices);
+    edge->set_target_vertex_index((i % kVertices + 1 + i / kVertices) % kVertices);
+  }
+  CallGraph graph;
+  ASSERT_TRUE(graph.Read(proto, "scale.BinExport").ok());
+  EXPECT_EQ(boost::num_vertices(graph.GetGraph()), kVertices);
+  EXPECT_EQ(boost::num_edges(graph.GetGraph()), kEdges);
+
+  proto.clear_call_graph();
+  proto.add_mnemonic()->set_name("ret");
+  auto* body = proto.add_flow_graph();
+  body->set_entry_basic_block_index(0);
+  body->add_basic_block_index(0);
+  proto.add_basic_block()->add_instruction_index()->set_begin_index(0);
+  auto* instruction = proto.add_instruction();
+  instruction->set_mnemonic_index(0);
+  instruction->set_raw_bytes("x");
+  Instruction::Cache cache;
+  std::vector<std::unique_ptr<FlowGraph>> storage;
+  FlowGraphs functions, empty;
+  for (int i = 0; i < kVertices; ++i) {
+    instruction->set_address(0x1000 + i * 16);
+    auto flow = FlowGraph::FromProto(proto, *body, graph, cache);
+    ASSERT_TRUE(flow.ok()) << flow.status();
+    (*flow)->SetMdIndex(1.0);  // Single-block bodies otherwise get skipped.
+    functions.insert(functions.end(), flow->get());
+    storage.push_back(std::move(*flow));
+  }
+  CallGraph other;
+  FixedPoints matches;
+  MatchingContext context(graph, other, functions, empty, matches);
+  MatchingStepEdgesCallGraphMdIndex step;
+  Peer::PrimaryEdges(step, context, {storage.front().get()});
+  const auto* index = context.GetCachedFeatures<EdgeFeatureIndex*>(
+      MatchingContext::kCallGraphMdIndexPrimary);
+  ASSERT_NE(index, nullptr);
+  ASSERT_EQ(index->features.size(), kEdges);
+  const auto start = std::chrono::steady_clock::now();
+  size_t total = 0;
+  for (auto* function : functions) {
+    total += Peer::PrimaryEdges(step, context, {function}).size();
+  }
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  RecordProperty("filter_ms",
+                 std::chrono::duration_cast<std::chrono::milliseconds>(elapsed)
+                     .count());
+  EXPECT_EQ(total, 2 * kEdges);
 }
 
 class EdgeFeatureIndexTest : public ::testing::Test {

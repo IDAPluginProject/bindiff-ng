@@ -356,6 +356,10 @@ absl::Status ListFiles(const std::string& path) {
         absl::AsciiStrToUpper(GetFileExtension(file_path)) != ".BINEXPORT") {
       continue;
     }
+    if (auto status = CheckBinExportSize(file_path); !status.ok()) {
+      PrintErrorMessage(status.message());
+      continue;
+    }
     std::ifstream file(file_path, std::ios_base::binary);
     BinExport2 proto;
     if (proto.ParseFromIstream(&file)) {

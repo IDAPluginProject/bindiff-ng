@@ -69,7 +69,7 @@ if IDA_AVAILABLE:
     import ida_nalt
 
 PLUGIN_NAME = "BinDiff"
-PLUGIN_VERSION = "8.6.0"
+PLUGIN_VERSION = "8.7.0"
 PLUGIN_HOTKEY = "Ctrl-6"
 PLUGIN_COMMENT = "Structural comparison of executable objects"
 PLUGIN_HELP = "Load a .BinDiff result file and browse the matches"
@@ -635,9 +635,15 @@ if IDA_AVAILABLE:
             matches = controller.matches_for(ids)
             preview = preview_symbol_ports(matches, min_similarity=threshold,
                                            min_confidence=confidence)
+            # SQLite can lag hand edits and SN_FORCE may suffix a collision.
+            from dataclasses import replace
+            import ida_name
+            before = {p.match_id: ida_name.get_name(p.address) for p in preview.ports}
             symbols = apply_symbol_ports(preview.ports)
-            controller.record_ported_names(
-                [p for p in preview.ports if p.match_id in symbols.applied_matches])
+            landed = [replace(p, old_name=before[p.match_id],
+                              new_name=ida_name.get_name(p.address))
+                      for p in preview.ports if p.match_id in symbols.applied_matches]
+            controller.record_ported_names(landed)
             comments = None
             planned = ()
             if not names_only and self._ensure_export_file(1):
@@ -650,6 +656,9 @@ if IDA_AVAILABLE:
                 else:
                     comments = apply_comment_ports(planned)
             ledger = build_ledger(preview, symbols, comments)
+            for port in landed:
+                ledger.record(replace(ledger.entry(port.match_id),
+                                      old_name=port.old_name, new_name=port.new_name))
             self.session.note_ports(ledger)
             # One line per kind of thing written. Crammed into one sentence it
             # read as "names: Ported 0 · 30 already named, skipped; comments:
@@ -765,7 +774,7 @@ if IDA_AVAILABLE:
             self._apply_stack_names(ids)
 
         def _restore_name(self) -> None:
-            """Puts back the name this session replaced, one row at a time.
+            """Puts back the name the plugin replaced, one row at a time.
 
             IDA's answer decides. set_name refuses by returning False, so a
             restore that reported success regardless would forget the ledger
@@ -785,7 +794,16 @@ if IDA_AVAILABLE:
             reverse = self.session.ledger.reversal(match_id)
             if reverse is None:
                 return
-            result = apply_symbol_ports([reverse], rename=restoring_rename())
+            import ida_name
+            reverse = self.session.checked_reversal(
+                match_id, ida_name.get_name(reverse.address))
+            if reverse is None:
+                self._report("Restore blocked. Check the input hash, pair and current name.")
+                return
+            # A collision must fail, never silently suffix the original name.
+            restore = restoring_rename(rename=lambda ea, name: ida_name.set_name(
+                ea, name, ida_name.SN_NOWARN | ida_name.SN_NOCHECK))
+            result = apply_symbol_ports([reverse], rename=restore)
             if result.applied != 1:
                 self._report(f"IDA refused to restore {reverse.new_name} at "
                              f"0x{reverse.address:X}")
