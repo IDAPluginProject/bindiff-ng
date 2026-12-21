@@ -38,32 +38,9 @@ def _text(value, limit):
 class Store:
     def __init__(self, path):
         self.path = path
-        with closing(sqlite3.connect(path)) as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS observation(
-                    id INTEGER PRIMARY KEY, origin TEXT, peer TEXT, native TEXT, shape TEXT,
-                    source TEXT, algorithm TEXT, confidence REAL, fields TEXT, raw BLOB,
-                    created TEXT DEFAULT CURRENT_TIMESTAMP);
-                CREATE INDEX IF NOT EXISTS native_idx ON observation(native);
-                CREATE INDEX IF NOT EXISTS shape_idx ON observation(shape);
-                CREATE INDEX IF NOT EXISTS origin_idx ON observation(origin);
-                CREATE INDEX IF NOT EXISTS peer_idx ON observation(peer);
-                CREATE TABLE IF NOT EXISTS native_revision(
-                    id INTEGER PRIMARY KEY, native TEXT, observation_id INTEGER,
-                    created INTEGER DEFAULT (strftime('%s','now')));
-                CREATE INDEX IF NOT EXISTS revision_idx ON native_revision(native,id);
-                CREATE TABLE IF NOT EXISTS native_frequency(
-                    native TEXT PRIMARY KEY, counter INTEGER DEFAULT 0);
-                INSERT INTO native_revision(native,observation_id,created)
-                    SELECT native,id,strftime('%s',created) FROM observation AS o
-                    WHERE raw IS NOT NULL AND NOT EXISTS
-                    (SELECT 1 FROM native_revision r WHERE r.native=o.native)
-                    ORDER BY id;
-                CREATE TABLE IF NOT EXISTS review(
-                    target TEXT, candidate INTEGER, decision TEXT, PRIMARY KEY(target,candidate));
-                CREATE TABLE IF NOT EXISTS overlay(
-                    target TEXT PRIMARY KEY, revision INTEGER, fields TEXT, stack TEXT);
-            """)
+        from .lumina_maintenance import initialize
+
+        initialize(path)
 
     @contextmanager
     def batch(self, writing):
@@ -96,6 +73,8 @@ class Store:
             if action == "publish":
                 _publish(db, body, target, peer, key, shape)
             candidates = _find(db, target, peer, key, shape)
+            from .lumina_identity import guard
+            candidates = guard(db, body, target, candidates)
             state = db.execute(
                 "SELECT * FROM overlay WHERE target=?", (target,)
             ).fetchone()

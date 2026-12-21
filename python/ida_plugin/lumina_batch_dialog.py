@@ -8,6 +8,27 @@ from bindiff.qt_shim import QtCore, QtWidgets
 from . import lumina_bulk
 
 
+_active = None
+
+
+def show_batch(controller, check):
+    """Keep one modeless job alive across inspector selection changes."""
+    global _active
+    if _active is None:
+        dialog = BatchDialog(None, controller, check)
+        dialog.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(_release)
+        _active = dialog
+        dialog.show()
+    _active.raise_()
+    _active.activateWindow()
+
+
+def _release(*args):
+    global _active
+    _active = None
+
+
 class Changes(QtCore.QAbstractTableModel):
     columns = ("Address", "Field", "Current", "Proposed")
 
@@ -62,7 +83,11 @@ class BatchDialog(QtWidgets.QDialog):
         layout.addWidget(self.status)
         buttons = QtWidgets.QHBoxLayout()
         layout.addLayout(buttons)
+        self.job = None
+        self.controls = list(self.fields.values())
         for label, callback in (
+            ("Recover interrupted batch", self.recover),
+            ("Cancel operation", self.cancel),
             ("Preview batch", lambda: self.load(False)),
             ("Import batch", lambda: self.load(True)),
             ("Undo last IDB batch", self.undo),
@@ -72,6 +97,13 @@ class BatchDialog(QtWidgets.QDialog):
             button.setAutoDefault(False)
             button.clicked.connect(callback)
             buttons.addWidget(button)
+            if label == "Cancel operation":
+                self.cancel_button = button
+                button.setEnabled(False)
+            else:
+                self.controls.append(button)
+            if label == "Recover interrupted batch":
+                self.recover_button = button
             if label == "Import batch":
                 self.apply = button
         self.timer = QtCore.QTimer(self)
@@ -82,7 +114,12 @@ class BatchDialog(QtWidgets.QDialog):
         self.model = Changes(())
         self.table.setModel(self.model)
         self.apply.setEnabled(False)
-        self.status.clear()
+        self.recover_button.setEnabled(lumina_bulk.pending())
+        self.status.setText(
+            "Interrupted operation found. Recover before importing."
+            if lumina_bulk.pending()
+            else ""
+        )
 
     def load(self, applying):
         try:
@@ -118,6 +155,8 @@ class BatchDialog(QtWidgets.QDialog):
             self.status.setText(str(exc))
 
     def finish(self):
+        if self.job is not None:
+            return self.tick()
         if self.queue.empty():
             return
         self.timer.stop()
@@ -126,40 +165,93 @@ class BatchDialog(QtWidgets.QDialog):
             self.check()
             if isinstance(result, Exception):
                 raise result
-            if self.applying:
-                if self.token != result["token"]:
-                    raise ValueError("Reviews changed. Preview again.")
-                count = lumina_bulk.apply(self.model.changes)
-                self.reset()
-                self.status.setText(f"Imported {count} fields.")
-            else:
-                self.token = result["token"]
-                changes = lumina_bulk.preview(
-                    (int(c["address"], 16), c["fields"]) for c in result["candidates"]
-                )
-                self.model = Changes(changes)
-                self.table.setModel(self.model)
-                self.table.setColumnWidth(0, 155)
-                self.table.setColumnWidth(2, 260)
-                self.apply.setEnabled(bool(changes))
-                self.status.setText(
-                    f"{len(changes)} changes · {result['conflicts']} conflicting functions skipped"
-                )
+            if self.applying and self.token != result["token"]:
+                raise ValueError("Reviews changed. Preview again.")
+            self.start(self.review(result))
         except Exception as exc:
             self.reset()
             self.status.setText(str(exc))
         finally:
             self.setEnabled(True)
 
-    def undo(self):
-        try:
-            self.check()
-            count = lumina_bulk.undo()
+    def review(self, result):
+        from .lumina_fresh import verified_items
+
+        items = verified_items(result["candidates"], self.controller)
+        changes = yield from lumina_bulk.preview_steps(items, lambda: self.cancelled)
+        if self.applying:
+            if changes != self.model.changes:
+                raise ValueError("Local edits detected. Preview again.")
+            count = yield from lumina_bulk.steps(changes, lambda: self.cancelled)
             self.reset()
-            self.status.setText(f"Restored {count} fields.")
+            return f"Imported {count} fields."
+        self.token = result["token"]
+        self.model = Changes(changes)
+        self.table.setModel(self.model)
+        self.table.setColumnWidth(0, 155)
+        self.table.setColumnWidth(2, 260)
+        return f"{len(changes)} changes · {result['conflicts']} conflicting functions skipped"
+
+    def start(self, job, recovery=False):
+        self.cancelled = False
+        self.job = job
+        for button in self.controls:
+            button.setEnabled(False)
+        self.cancel_button.setEnabled(not recovery)
+        self.timer.start(1)
+
+    def tick(self):
+        self.timer.stop()
+        try:
+            phase, count, total = next(self.job)
+        except StopIteration as result:
+            message = result.value
         except Exception as exc:
-            self.status.setText(str(exc))
+            self.reset()
+            message = str(exc)
+        else:
+            if phase == "Rolling back":
+                self.cancel_button.setEnabled(False)
+            self.status.setText(f"{phase} · {count}" + (f" / {total}" if total else ""))
+            self.timer.start(1)
+            return
+        self.job = None
+        for button in self.controls:
+            button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+        self.recover_button.setEnabled(lumina_bulk.pending())
+        self.apply.setEnabled(bool(self.model.changes) and not lumina_bulk.pending())
+        self.status.setText(message)
+
+    def cancel(self):
+        self.cancelled = True
+        self.cancel_button.setEnabled(False)
+
+    def restore(self, recover):
+        self.check()
+        if recover:
+            count = yield from lumina_bulk.recover_steps()
+        else:
+            count = yield from lumina_bulk.steps(None, lambda: self.cancelled)
+        self.reset()
+        return f"Restored {count} fields."
+
+    def undo(self):
+        self.start(self.restore(False))
+
+    def recover(self):
+        self.start(self.restore(True), True)
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            self.cancel()
+            event.ignore()
+        else:
+            super().closeEvent(event)
 
     def done(self, result):
+        if self.job is not None:
+            self.cancel()
+            return
         self.timer.stop()
         super().done(result)

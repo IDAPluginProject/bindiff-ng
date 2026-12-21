@@ -143,17 +143,13 @@ if IDA_AVAILABLE:
         publish = button(top, "Publish to local library", lambda: query("publish"))
         publish.setToolTip("Share this primary function’s name, stored type and repeatable comment locally.")
         button(top, "Undo import", lambda: modify(True))
+
         def open_batch():
-            from ida_plugin.lumina_batch_dialog import BatchDialog
-            dialog = BatchDialog(panel, controller, identity)
-            try:
-                dialog.exec()
-            finally:
-                dialog.deleteLater()
-                QtCore.QCoreApplication.sendPostedEvents(dialog, QtCore.QEvent.Type.DeferredDelete)
+            from ida_plugin.lumina_batch_dialog import show_batch
             choices.clear()
             render()
             status.setText("Refresh candidates after bulk edits.")
+            show_batch(controller, identity)
 
         button(top, "Bulk metadata…", open_batch)
         choices = QtWidgets.QComboBox()
@@ -177,6 +173,7 @@ if IDA_AVAILABLE:
         timer = QtCore.QTimer(panel)
         local = {}
         loaded_key = None
+        loaded_code = None
 
         def identity():
             import ida_nalt
@@ -186,6 +183,9 @@ if IDA_AVAILABLE:
             if not digest or digest not in ((ida_nalt.retrieve_input_file_sha256() or b"").hex(),
                                             (ida_nalt.retrieve_input_file_md5() or b"").hex()):
                 raise ValueError("Open the original primary IDB.")
+            from ida_plugin.lumina_fresh import live_code
+            if loaded_code and live_code(address) != loaded_code:
+                raise ValueError("Function bytes changed. Reopen this match.")
             key = _native_key(address)
             if loaded_key and loaded_key != key:
                 raise ValueError("Function changed. Reopen this match.")
@@ -247,11 +247,13 @@ if IDA_AVAILABLE:
             status.setText(f'{choices.count()} candidates' + (" · Ambiguous" if result["ambiguous"] else ""))
 
         def query(action, decision=None):
-            nonlocal loaded_key
+            nonlocal loaded_key, loaded_code
             try:
                 from bindiff.lumina import context, exchange
                 from ida_plugin.paired_graph import load_graph
+                from ida_plugin.lumina_fresh import live_code
                 loaded_key = identity()
+                loaded_code = live_code(address)
                 snapshot = lumina_review.read(address)
                 graph = None
                 path = controller.resolve_binexports()[0]
@@ -261,6 +263,7 @@ if IDA_AVAILABLE:
                     except (OSError, ValueError):
                         pass
                 body = dict(context(db, match_id, loaded_key, graph), action=action)
+                body["code"] = loaded_code
                 if action == "publish":
                     body.update(source="IDA", fields=dict(snapshot))
                 elif action == "review":

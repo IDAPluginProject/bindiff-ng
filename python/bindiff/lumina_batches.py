@@ -16,11 +16,12 @@ def _preview(db, binary, allowed, fields, ida):
     # Multiple accepted candidates are a conflict even when field values agree.
     rows = []
     conflicts = 0
-    for target, count, cid, payload, rev, current in db.execute(
+    for target, count, cid, payload, rev, current, signature in db.execute(
         """
         SELECT review.target, count(*), observation.id, observation.fields,
-               coalesce(overlay.revision,0), coalesce(overlay.fields,'{}')
+               coalesce(overlay.revision,0), coalesce(overlay.fields,'{}'), identity.signature
         FROM review JOIN observation ON review.candidate=observation.id
+        LEFT JOIN review_identity AS identity ON identity.target=review.target AND identity.candidate=review.candidate
         LEFT JOIN overlay ON overlay.target=review.target
         WHERE review.target GLOB ? AND decision='accepted'
         GROUP BY review.target ORDER BY review.target""",
@@ -29,7 +30,7 @@ def _preview(db, binary, allowed, fields, ida):
         address = target.split("@")[1]
         if address not in allowed:
             continue
-        if count != 1:
+        if count != 1 or not signature:
             conflicts += 1
             continue
         before = {} if ida else json.loads(current)
@@ -43,6 +44,7 @@ def _preview(db, binary, allowed, fields, ida):
                 dict(
                     address=address,
                     candidate=cid,
+                    identity=json.loads(signature),
                     fields=after,
                     revision=rev,
                     before=before,

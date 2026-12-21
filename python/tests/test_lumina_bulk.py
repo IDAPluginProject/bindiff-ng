@@ -28,7 +28,9 @@ class Node:
 
 
 @pytest.fixture
-def state(monkeypatch):
+def state(monkeypatch, tmp_path):
+    monkeypatch.setattr(bulk, "_journal_path", lambda: tmp_path / "journal.sqlite")
+    monkeypatch.setattr(bulk, "_canonical_type", str.upper)
     values = {
         (1, "name"): ("sub_1", "dummy"),
         (2, "name"): ("auto_2", "auto"),
@@ -119,3 +121,83 @@ def test_duplicate_proposals(state):
     for address in (1, 2):
         with pytest.raises(ValueError, match="Duplicate"):
             bulk.preview([(1, dict(name="one")), (address, dict(name="one"))])
+
+
+def test_cancel_and_rollback(state, monkeypatch):
+    monkeypatch.setattr(bulk, "CHUNK", 1)
+    original = state.copy()
+    plan = bulk.preview([(1, dict(name="new")), (2, dict(name="next"))])
+    job = bulk.steps(plan, lambda: state != original)
+    with pytest.raises(ValueError, match="Cancelled"):
+        bulk._run(job)
+    assert state == original and not bulk.pending()
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_interrupted(state, monkeypatch, undo):
+    monkeypatch.setattr(bulk, "CHUNK", 1)
+    plan = bulk.preview([(1, dict(name="new")), (2, dict(name="next"))])
+    if undo:
+        bulk.apply(plan)
+    original = state.copy()
+    job = bulk.steps(None if undo else plan)
+    while original == state:
+        next(job)
+    job.close()
+    assert bulk.pending()
+    with pytest.raises(ValueError, match="Recover"):
+        bulk.apply(plan)
+    changed = next(key for key in state if original[key] != state[key])
+    partial = state[changed]
+    state[changed] = ("external edit", "user")
+    with pytest.raises(ValueError, match="Conflicting"):
+        bulk.recover()
+    state[changed] = partial
+    bulk.recover()
+    assert state == original and not bulk.pending() and bulk.has_undo() == undo
+
+
+def test_type_undo_preserves_argument_spelling(state, monkeypatch):
+    original = "__int64 __fastcall function(void *__p);"
+    state[1, "type"] = (original, "")
+    serialized = (b"function", b"__p", None)
+
+    class Info:
+        def serialize(self):
+            return serialized
+
+        def deserialize(self, til, *data):
+            return til is None and data == serialized
+
+    def restore(address, info, flags):
+        state[address, "type"] = (original, "")
+        return True
+
+    monkeypatch.setitem(
+        sys.modules,
+        "ida_typeinf",
+        SimpleNamespace(tinfo_t=Info, apply_tinfo=restore, TINFO_DEFINITE=1),
+    )
+    monkeypatch.setitem(
+        sys.modules, "ida_nalt", SimpleNamespace(get_tinfo=lambda *_: True)
+    )
+    bulk.apply(bulk.preview([(1, dict(type="int f()"))]))
+    bulk.undo()
+    assert state[1, "type"] == (original, "")
+
+
+def test_exit_inside_normalized_type_write(state, monkeypatch):
+    write = bulk._write
+
+    def interrupt(change, restore):
+        write(change, restore)
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bulk, "_write", interrupt)
+        with pytest.raises(SystemExit):
+            bulk.apply(bulk.preview([(1, dict(type="int f()"))]))
+    assert bulk.pending()
+    assert state[1, "type"] == ("INT F()", "")
+    assert bulk.recover() == 1
+    assert state[1, "type"] == ("", "")

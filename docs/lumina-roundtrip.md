@@ -96,6 +96,24 @@ beside the key map. The workbench checks the input hash and exact primary
 address. Regenerate the map after rebasing or changing IDA analysis.
 A binary fingerprint cannot detect those changes.
 
+## Review freshness
+
+Approval records the available native key, structural fingerprint and a
+digest of instruction addresses and bytes. The byte digest covers operand
+changes that can leave both other fingerprints intact. If a recorded
+identifier changes or disappears, the inspector marks the approval stale.
+Reopen the match, examine it and explicitly accept again if appropriate.
+Approvals from before schema 1 have no proof and require a new review.
+Bulk previews skip unverified legacy approvals and stop on stale inputs.
+
+IDA reads the active IDB. The browser sees the exported bytes and optional
+key map. Re-export after editing an IDB. The browser cannot detect a local
+change that never reached the export. Already imported fields remain in
+place until explicitly edited or undone.
+
+[Maintenance and verified backups](lumina-maintenance.md) describes how
+to check the store before upgrading and restore to a new path.
+
 ## Bulk review
 
 In the IDA match inspector choose **Bulk metadata…**. In the browser,
@@ -108,10 +126,31 @@ fields are omitted. The preview is checked again before applying.
 
 IDA previews the current IDB values in a scrollable table. The plugin
 preflights all changes, verifies each write and attempts to roll back on
-failure. A rollback failure reports affected addresses. Save the IDB to
+failure. A rollback conflict leaves the recovery journal intact. Save the IDB to
 persist the undo stack. **Undo last IDB batch** targets the last batch in
 the active database. Changed fields or a changed image base block undo.
-Close other editors during import. IDA writes run on the UI thread.
+IDA yields to the event loop between slices of 256 entries. IDB writes
+remain on the main thread. Use **Cancel operation** to roll back a partial
+import or undo. Rollback itself must finish before closing the dialog.
+
+### Recovering an interrupted operation
+
+Each slice is journaled before writing. Reopen the original IDB at the same
+path and use **Bulk metadata… → Recover interrupted batch**. Recovery checks
+the input digest, image base, undo depth and current values. If an edit
+doesn't match either expected state, stop and inspect the conflict. The journal
+includes the expected IDA spelling of each prototype before the first
+write in a slice. Keep the journal under
+`~/.bindiff/recovery` until recovery succeeds. It contains private metadata.
+
+This protects bulk edits in a readable IDB. It cannot repair a corrupted
+IDB or recover unrelated unsaved work. Keep a separate database backup.
+The [IDA probe](../tools/scripts/lumina_recovery_probe.py) uses a disposable
+600-function program. It clicks Cancel after 256 writes, verifies all 600
+names, starts a second import, checkpoints after 256 names and one normalized
+prototype, then forces exit 73 inside the prototype write. A fresh IDA 9.4
+process recovered all 257 changes and checked the original type and all
+600 names.
 
 Browser batches change the persistent overlay only. The preview shows up
 to 50 functions per page. Apply covers all pages. **Undo bulk import**
@@ -123,6 +162,8 @@ The local service accepts up to 250,000 primary addresses per request,
 with 8 MiB request and 64 MiB bulk response limits. See the
 [protocol checks](lumina-probe.md) and [compatibility checklist](lumina-parity.md).
 
+See [real binary results](lumina-real.md) for the libclang measurements.
+
 ## Generated names benchmark
 
 One macOS IDA 9.4 trial on a generated dylib with 100,000 functions.
@@ -132,9 +173,9 @@ readback and writing the compressed undo record.
 
 | Names | Preview | Apply | Undo |
 |---:|---:|---:|---:|
-| 3,000 | 0.012 | 0.303 | 0.325 |
-| 30,000 | 0.119 | 3.217 | 4.054 |
-| 100,000 | 0.470 | 11.572 | 12.210 |
+| 3,000 | 0.011 | 0.400 | 0.356 |
+| 30,000 | 0.111 | 3.376 | 3.743 |
+| 100,000 | 0.396 | 11.577 | 11.872 |
 
 Run from the checkout with clang and configured IDA on macOS.
 

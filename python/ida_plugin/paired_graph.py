@@ -16,6 +16,7 @@ class Line:
     operands: tuple | None
     display: str = ""
     expression_keys: tuple = ()
+    raw_bytes: bytes = b""
 
     @property
     def text(self):
@@ -152,7 +153,7 @@ def _line(proto, instruction, address):
         keys.append(tuple(key))
         operands.append(_render_operand(proto, ids))
     return Line(address, proto.mnemonic[instruction.mnemonic_index].name,
-                tuple(operands) if comparable else None, ", ".join(operands), tuple(keys))
+                tuple(operands) if comparable else None, ", ".join(operands), tuple(keys), instruction.raw_bytes)
 
 
 def load_graph(path, entry, expected_hash=None):

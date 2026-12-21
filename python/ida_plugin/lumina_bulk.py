@@ -14,6 +14,35 @@ class Change(NamedTuple):
     after: str
     kind: str
     identity: str
+    original_type: str = ""
+
+
+def _canonical_type(text):
+    import ida_typeinf
+    from bindiff.typeinfo_ida import _print_prototype
+
+    info = ida_typeinf.tinfo_t()
+    declaration = text.strip().rstrip(";") + ";"
+    ida_typeinf.parse_decl(info, None, declaration, ida_typeinf.PT_SIL)
+    if not info.is_func():
+        raise ValueError("Cannot parse proposed prototype.")
+    result = _print_prototype(info, "function")
+    if not result:
+        raise ValueError("Cannot journal proposed prototype.")
+    return result
+
+
+def _snapshot(address):
+    import ida_nalt
+    import ida_typeinf
+
+    info = ida_typeinf.tinfo_t()
+    if not ida_nalt.get_tinfo(info, address):
+        raise ValueError("Cannot preserve original type.")
+    data = info.serialize()
+    if not data:
+        raise ValueError("Cannot serialize original type.")
+    return json.dumps([part.hex() if part is not None else None for part in data])
 
 
 def _identity():
@@ -49,6 +78,20 @@ def _read(address, field):
 
 def _write(change, restore):
     value = change.before if restore else change.after
+    if restore and change.field == "type" and change.original_type:
+        # Reparsing C through SetType strips underscores from arguments.
+        import ida_typeinf
+
+        info = ida_typeinf.tinfo_t()
+        parts = [
+            bytes.fromhex(part) if part is not None else None
+            for part in json.loads(change.original_type)
+        ]
+        if not info.deserialize(None, *parts) or not ida_typeinf.apply_tinfo(
+            change.address, info, ida_typeinf.TINFO_DEFINITE
+        ):
+            raise ValueError("Cannot restore serialized prototype.")
+        return
     if change.field != "name":
         lumina_review.write(change.address, change.field, value)
         return
@@ -66,12 +109,20 @@ def _write(change, restore):
 
 
 def preview(items):
+    return _run(preview_steps(items))
+
+
+def preview_steps(items, cancelled=lambda: False):
     """Return the changed fields, omitting empty proposals and exact repeats."""
     identity = _identity()
     result = []
     seen = set()
     names = set()
-    for address, fields in items:
+    for index, (address, fields) in enumerate(items):
+        if index % CHUNK == 0:
+            yield "Reviewing", index, None
+            if cancelled():
+                raise ValueError("Cancelled.")
         if type(address) is not int or address < 0 or not isinstance(fields, dict):
             raise ValueError("Invalid metadata proposal.")
         for field, value in fields.items():
@@ -92,7 +143,10 @@ def preview(items):
                 names.add(value)
             before, kind = _read(address, field)
             if before != value:
-                result.append(Change(address, field, before, value, kind, identity))
+                snapshot = _snapshot(address) if field == "type" and before else ""
+                result.append(
+                    Change(address, field, before, value, kind, identity, snapshot)
+                )
     return tuple(result)
 
 
@@ -106,68 +160,215 @@ def has_undo():
     return bool(_node().altval(0))
 
 
-def _execute(changes, restore, root, level):
-    identity = _identity()
-    for c in changes:
-        expected = (
-            (c.after, "user" if c.field == "name" else "")
-            if restore
-            else (c.before, c.kind)
-        )
-        if c.identity != identity or _read(c.address, c.field) != expected:
-            raise ValueError(
-                f"Local edits or changed IDB at {c.address:#x}. Refresh the preview."
-            )
-    done = []
-    try:
-        for c in changes:
-            _write(c, restore)
-            done.append(c)
-            actual, kind = _read(c.address, c.field)
-            if not restore and c.field == "type" and actual:
-                # IDA canonicalizes declarations. Guard undo with the stored spelling.
-                done[-1] = c._replace(after=actual)
-            elif actual != (c.before if restore else c.after) or (
-                c.field == "name" and kind != (c.kind if restore else "user")
-            ):
-                raise ValueError(f"Unexpected {c.field} at {c.address:#x}.")
-        if not restore:
-            payload = zlib.compress(json.dumps(done).encode(), 1)
-            if not _node(level + 1).setblob(payload, 0, "B"):
-                raise ValueError("Cannot persist bulk undo.")
-        if not root.altset(0, level - 1 if restore else level + 1):
-            raise ValueError("Cannot update bulk history.")
-    except Exception as exc:
-        failed = []
-        for c in reversed(done):
-            try:
-                _write(c, not restore)
-            except Exception:
-                failed.append(hex(c.address))
-        if failed:
-            raise ValueError("Rollback failed at " + ", ".join(failed[:5])) from exc
-        raise ValueError(str(exc)) from exc
+CHUNK = 256
+
+
+def _journal_path():
+    import hashlib
+    import ida_loader
+    from pathlib import Path
+
+    path = ida_loader.get_path(ida_loader.PATH_TYPE_IDB)
+    if not path:
+        raise ValueError("Save this IDB before importing.")
+    # Keep recovery instructions out of untrusted input directories.
+    key = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()
+    return Path.home() / ".bindiff" / "recovery" / (key + ".sqlite")
+
+
+def pending():
+    return _journal_path().exists()
+
+
+def _value(change, after):
+    if after:
+        return change.after, "user" if change.field == "name" else ""
+    return change.before, change.kind
+
+
+def _check(c, expected):
+    if _read(c.address, c.field) != _value(c, expected):
+        raise ValueError(f"Local edits at {c.address:#x}. Refresh the preview.")
+
+
+def _rollback(done, restore, path):
+    for index, c in enumerate(reversed(done)):
+        if index % CHUNK == 0:
+            yield "Rolling back", index, len(done)
+            if path != _journal_path() or c.identity != _identity():
+                raise ValueError("Reopen the original IDB to recover.")
+        current = _read(c.address, c.field)
+        if current == _value(c, restore):
+            continue
+        _check(c, not restore)
+        _write(c, not restore)
+        _check(c, restore)
+
+
+def recover_steps():
+    """Restore only values that still match the interrupted operation."""
+    import sqlite3
+    from contextlib import closing
+
+    path = _journal_path()
+    if not path.exists():
+        raise ValueError("No interrupted bulk operation.")
+    with closing(sqlite3.connect(path)) as db:
+        identity, restore, level = db.execute("SELECT * FROM batch").fetchone()
+        done = [
+            Change(*row)
+            for (payload,) in db.execute("SELECT data FROM chunks ORDER BY id")
+            for row in json.loads(zlib.decompress(payload))
+        ]
+    root = _node()
+    if identity != _identity() or root.altval(0) not in (
+        level,
+        level + (-1 if restore else 1),
+    ):
+        raise ValueError("IDB or undo history changed. Recovery blocked.")
+    for index, c in enumerate(done):
+        if index % CHUNK == 0:
+            yield "Checking recovery", index, len(done)
+        if c.identity != identity or _read(c.address, c.field) not in (
+            _value(c, False),
+            _value(c, True),
+        ):
+            raise ValueError(f"Conflicting edit at {c.address:#x}. Recovery blocked.")
+    yield from _rollback(done, restore, path)
+    if path != _journal_path() or identity != _identity() or not root.altset(0, level):
+        raise ValueError("Could not restore history.")
+    path.unlink()
     return len(done)
 
 
-def apply(changes):
-    """Apply a preview after checking every original value against the IDB."""
-    changes = tuple(changes)
+def _pack(changes):
+    return zlib.compress(json.dumps(changes).encode(), 1)
+
+
+def steps(changes=None, cancelled=lambda: False):
+    """Advance one main-thread slice at a time. None requests undo."""
+    from contextlib import closing
+    import sqlite3
+    import tempfile
+    import os
+
+    restore = changes is None
+    path = _journal_path()
+    if path.exists():
+        raise ValueError("Recover the interrupted bulk operation first.")
+    root = _node()
+    level = root.altval(0)
+    if restore:
+        if not level:
+            raise ValueError("No bulk import to undo.")
+        try:
+            payload = _node(level).getblob(0, "B")
+            changes = [
+                Change(*row) for row in reversed(json.loads(zlib.decompress(payload)))
+            ]
+        except Exception as exc:
+            raise ValueError("Cannot read bulk undo history.") from exc
+    else:
+        changes = tuple(changes)
     if not changes:
         return 0
-    root = _node()
-    return _execute(changes, False, root, root.altval(0))
+    identity = _identity()
+
+    def guard():
+        if cancelled():
+            raise ValueError("Cancelled.")
+        if (
+            path != _journal_path()
+            or identity != _identity()
+            or level != root.altval(0)
+        ):
+            raise ValueError("IDB or history changed.")
+
+    for i, c in enumerate(changes):
+        if i % CHUNK == 0:
+            yield "Checking", i, len(changes)
+            guard()
+        if c.identity != identity:
+            raise ValueError("Local edits or changed IDB. Refresh the preview.")
+        _check(c, restore)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Publish a complete header before any writes. Link refuses to overwrite
+    # another active journal. Each slice commits its intent before mutation.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        name = tmp.name
+    try:
+        with closing(sqlite3.connect(name)) as db:
+            db.execute(
+                "CREATE TABLE batch(identity TEXT, restore INTEGER, level INTEGER)"
+            )
+            db.execute("CREATE TABLE chunks(id INTEGER PRIMARY KEY,data BLOB)")
+            db.execute("INSERT INTO batch VALUES(?,?,?)", (identity, restore, level))
+            db.commit()
+        os.link(name, path)
+    finally:
+        os.unlink(name)
+    done = []
+    try:
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            for i in range(0, len(changes), CHUNK):
+                yield "Undoing" if restore else "Importing", i, len(changes)
+                guard()
+                chunk = changes[i : i + CHUNK]
+                for c in chunk:
+                    _check(c, restore)
+                # Persist the spelling IDA will return even if we die inside _write.
+                journal = [
+                    c._replace(after=_canonical_type(c.after))
+                    if not restore and c.field == "type" and c.after else c
+                    for c in chunk
+                ]
+                db.execute("INSERT INTO chunks VALUES(?,?)", (i, _pack(journal)))
+                db.commit()
+                canonical = False
+                for c in chunk:
+                    _write(c, restore)
+                    done.append(c)
+                    actual = _read(c.address, c.field)
+                    if not restore and c.field == "type" and actual[0]:
+                        done[-1] = c._replace(after=actual[0])
+                        canonical = True
+                    elif actual != _value(c, not restore):
+                        raise ValueError(f"Unexpected {c.field} at {c.address:#x}.")
+                if canonical:
+                    db.execute(
+                        "UPDATE chunks SET data=? WHERE id=?", (_pack(done[i:]), i)
+                    )
+                    db.commit()
+        yield "Finalizing", len(done), len(done)
+        guard()
+        if not restore and not _node(level + 1).setblob(_pack(done), 0, "B"):
+            raise ValueError("Cannot persist bulk undo.")
+        if not root.altset(0, level - 1 if restore else level + 1):
+            raise ValueError("Cannot update bulk history.")
+    except Exception as exc:
+        yield from _rollback(done, restore, path)
+        path.unlink()
+        raise ValueError(str(exc)) from exc
+    path.unlink()
+    return len(done)
+
+
+def _run(iterator):
+    while True:
+        try:
+            next(iterator)
+        except StopIteration as result:
+            return result.value
+
+
+def apply(changes):
+    return _run(steps(changes))
 
 
 def undo():
-    root = _node()
-    level = root.altval(0)
-    if not level:
-        raise ValueError("No bulk import to undo.")
-    try:
-        payload = _node(level).getblob(0, "B")
-        changes = [Change(*row) for row in json.loads(zlib.decompress(payload))]
-    except Exception as exc:
-        raise ValueError("Cannot read bulk undo history.") from exc
-    changes.reverse()
-    return _execute(changes, True, root, level)
+    return _run(steps())
+
+
+def recover():
+    return _run(recover_steps())

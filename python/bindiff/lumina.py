@@ -24,13 +24,17 @@ def context(db, match_id, key, graph=None):
     row = db.match_by_id(match_id)
     if not row:
         raise ValueError("Select an existing match.")
+    from .lumina_identity import code_digest
+
     left, right = db.files()
+    code = code_digest((line.address,line.raw_bytes) for lines in graph[0].values() for line in lines) if graph else None
     return dict(
         binary=left.hash.lower(),
         address=hex(row.address_primary),
         peer_binary=right.hash.lower(),
         peer_address=hex(row.address_secondary),
         key=key,
+        code=code,
         structure=fingerprint(graph) if graph else None,
         algorithm=row.algorithm,
         confidence=row.confidence,

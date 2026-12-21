@@ -28,11 +28,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 8 * 1024 * 1024 or self.headers.get("Transfer-Encoding"):
+            if not 0 < length <= 8 * 1024 * 1024 or self.headers.get(
+                "Transfer-Encoding"
+            ):
                 return self.send_error(413)
             request = json.loads(self.rfile.read(length))
-            if isinstance(request, dict) and str(request.get("action")).startswith("bulk_"):
+            if isinstance(request, dict) and str(request.get("action")).startswith(
+                "bulk_"
+            ):
                 from . import lumina_batches
+
                 result = lumina_batches.request(self.server.store, request)
             else:
                 result = self.server.store.request(request)
@@ -61,8 +66,40 @@ def main():
         action="store_true",
         help="Enable native history deletion for loopback clients",
     )
+    maintenance = parser.add_mutually_exclusive_group()
+    maintenance.add_argument(
+        "--check",
+        action="store_true",
+        help="Check integrity without migrating or starting listeners",
+    )
+    maintenance.add_argument(
+        "--backup",
+        type=Path,
+        metavar="NEW_FILE",
+        help="Create a verified SQLite snapshot",
+    )
+    maintenance.add_argument(
+        "--restore",
+        type=Path,
+        metavar="SNAPSHOT",
+        help="Restore offline into a new --database path",
+    )
     args = parser.parse_args()
     os.umask(0o077)
+    if args.check or args.backup or args.restore:
+        from .lumina_maintenance import check, snapshot
+
+        try:
+            if args.check:
+                version = check(args.database)
+            elif args.backup:
+                version = snapshot(args.database, args.backup)
+            else:
+                version = snapshot(args.restore, args.database)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            parser.error(str(exc))
+        print(f"Lumina integrity OK (schema {version})")
+        return
     args.database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = Store(args.database)
     with (

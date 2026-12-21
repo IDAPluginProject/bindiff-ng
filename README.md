@@ -250,6 +250,15 @@ comparisons. Inspect the source match, review conflicting versions and
 choose which names, function types and comments to import. IDA writes
 to the active IDB. The browser keeps its own reversible overlay.
 
+IDA bulk operations support cancellation and recovery after a process
+exit. See [recovery instructions](docs/lumina-roundtrip.md#recovering-an-interrupted-operation),
+[real-binary measurements](docs/lumina-real.md) and
+[metadata store backups](docs/lumina-maintenance.md).
+
+For parallel headless pipelines, choose a distinct result path per job.
+Generated BinExport files and sidecars now have a unique run identifier.
+Keep them with their result when reopening comparisons.
+
 ## Matching quality
 
 The fork adds two sources of evidence to the [default matching order](bindiff.json).

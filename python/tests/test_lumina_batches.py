@@ -12,6 +12,7 @@ def target(index, **args):
         peer_address=hex(index),
         confidence=0.9,
         algorithm="test",
+        key="ab"*16,
         source="IDA",
         **args,
     )

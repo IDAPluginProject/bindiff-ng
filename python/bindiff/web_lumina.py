@@ -9,7 +9,7 @@ from .database import BinDiffDatabase
 from .web_review import reviewed_path
 
 
-def _primary_key(digest, address):
+def _key_map(digest):
     directory = os.environ.get("BINDIFF_LUMINA_KEYS")
     if not directory:
         raise ValueError("Set BINDIFF_LUMINA_KEYS to the local IDA key directory before starting the workbench.")
@@ -25,6 +25,11 @@ def _primary_key(digest, address):
         raise ValueError(f"Missing IDA key map or metadata for {digest}.json.") from exc
     except (json.JSONDecodeError, UnicodeError) as exc:
         raise ValueError("Invalid local IDA key map.") from exc
+    return keys
+
+
+def _primary_key(digest, address):
+    keys = _key_map(digest)
     key = keys.get(hex(address)) if isinstance(keys, dict) else None
     if not key:
         raise ValueError("No native IDA key for this primary function. Check the image base.")
@@ -39,10 +44,37 @@ def inspect_extensions(service, path, body):
     action = body.get("action")
     if action in ("bulk_preview", "bulk_apply", "bulk_undo"):
         with BinDiffDatabase.open(str(reviewed_path(path))) as db:
-            return exchange(dict(action=action, binary=db.files()[0].hash.lower(),
-                                 addresses=[hex(m.address_primary) for m in db.matches()],
-                                 selected=body.get("selected"), token=body.get("token"),
-                                 batch=body.get("batch")))
+            from .lumina_identity import matches, code_digest
+            from .lumina import fingerprint
+
+            digest = db.files()[0].hash.lower()
+            req = dict(action=action, binary=digest,
+                       addresses=[hex(m.address_primary) for m in db.matches()],
+                       selected=body.get("selected"), token=body.get("token"),
+                       batch=body.get("batch"))
+            if action == "bulk_undo":
+                return exchange(req)
+            plan = exchange(dict(req,action="bulk_preview"))
+            keys = None
+            for item in plan["candidates"]:
+                expected = item["identity"]
+                address = int(item["address"],16)
+                actual = {}
+                if "key" in expected:
+                    if keys is None:
+                        keys = _key_map(digest)
+                    actual["key"] = keys.get(hex(address))
+                if "structure" in expected or "code" in expected:
+                    graph = load_graph(service.exports.get(body["primary"]),address,digest)
+                    actual["structure"] = fingerprint(graph)
+                    actual["code"] = code_digest((line.address,line.raw_bytes) for lines in graph[0].values() for line in lines)
+                if not matches(expected,actual):
+                    raise ValueError(f"Stale review at {address:#x}. Review the function again.")
+            if action == "bulk_preview":
+                return plan
+            if plan["token"] != req["token"]:
+                raise ValueError("Reviews changed. Refresh the preview.")
+            return exchange(req)
     if action not in ("lookup", "publish", "review", "import", "undo"):
         raise ValueError("Invalid metadata action.")
     if type(match) is not int or not 0 < match < 2**63:

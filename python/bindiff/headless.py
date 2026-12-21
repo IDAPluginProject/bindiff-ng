@@ -735,6 +735,11 @@ def pipeline(primary_input: str, secondary_input: str, output: str,
 
     With `seed`, the diff keeps that file's matches fixed (`incremental`).
     """
+    from uuid import uuid4
+
+    # Retain each pair beside the result so reopening it resolves the exact
+    # exports and sidecars even if another job used the same input stems.
+    run = uuid4().hex
     work = Path(work_dir) if work_dir else Path(output).parent
     work.mkdir(parents=True, exist_ok=True)
 
@@ -760,7 +765,7 @@ def pipeline(primary_input: str, secondary_input: str, output: str,
             exports.append(str(source))
             continue
 
-        target = work / f"{Path(source).stem}.{label}.BinExport"
+        target = work / f"{Path(source).stem[:40]}.{run}.{label}.BinExport"
         result = export(source, str(target), exporter=exporter)
         if not result.ok:
             result.details["input"] = source
