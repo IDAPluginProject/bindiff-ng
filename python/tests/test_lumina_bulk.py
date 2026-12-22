@@ -201,3 +201,71 @@ def test_exit_inside_normalized_type_write(state, monkeypatch):
     assert state[1, "type"] == ("INT F()", "")
     assert bulk.recover() == 1
     assert state[1, "type"] == ("", "")
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_timed_cancellation_inside_one_chunk(state, monkeypatch, undo):
+    import itertools
+
+    monkeypatch.setattr(bulk, "perf_counter", itertools.count().__next__)
+    plan = bulk.preview(
+        [(1, dict(name="new")), (2, dict(name="next")), (3, dict(name="last"))]
+    )
+    if undo:
+        bulk.apply(plan)
+    original = state.copy()
+    cancel = False
+    job = bulk.steps(None if undo else plan, lambda: cancel)
+    while sum(state[k] != v for k, v in original.items()) < 2:
+        next(job)
+    assert sum(state[k] != v for k, v in original.items()) == 2
+    cancel = True
+    assert next(job) == ("Rolling back", 0, 2)
+    assert next(job) == ("Rolling back", 1, 2)
+    with pytest.raises(ValueError, match="Cancelled"):
+        bulk._run(job)
+    assert state == original and not bulk.pending()
+
+
+def test_edit_after_partial_chunk_blocks_write(state, monkeypatch):
+    import itertools
+
+    monkeypatch.setattr(bulk, "perf_counter", itertools.count().__next__)
+    plan = bulk.preview([(1, dict(name="new")), (2, dict(name="next"))])
+    job = bulk.steps(plan, lambda: False)
+    while state[1, "name"][0] != "new":
+        next(job)
+    state[2, "name"] = ("manual", "user")
+    with pytest.raises(ValueError, match="Local edits"):
+        bulk._run(job)
+    assert state[2, "name"] == ("manual", "user")
+    assert state[1, "name"] == ("sub_1", "dummy")
+    assert not bulk.pending()
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_name_function_start(monkeypatch, fast):
+    funcs = SimpleNamespace()
+    if fast:
+        monkeypatch.setitem(sys.modules, "ida_idaapi", SimpleNamespace(BADADDR=999))
+        funcs.get_func_start = lambda ea: 10 if ea < 999 else 999
+    else:
+        funcs.get_func = lambda ea: SimpleNamespace(start_ea=10)
+    monkeypatch.setitem(sys.modules, "ida_funcs", funcs)
+    monkeypatch.setitem(
+        sys.modules,
+        "ida_bytes",
+        SimpleNamespace(
+            get_flags=lambda ea: 0,
+            has_dummy_name=lambda flags: False,
+            has_auto_name=lambda flags: False,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules, "ida_name", SimpleNamespace(get_name=lambda ea: "test")
+    )
+    assert bulk._read(10, "name") == ("test", "user")
+    with pytest.raises(ValueError, match="No function"):
+        bulk._read(11, "name")
+    with pytest.raises(ValueError, match="No function"):
+        bulk._read(999, "name")

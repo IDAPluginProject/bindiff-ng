@@ -72,3 +72,87 @@ It verifies every restored name and every masked name after undo.
 Each size ran once. Timings cover synchronous plugin calls and exclude
 analysis, masking, verification and save. This measures write throughput.
 It does not measure cross-version accuracy or interactive cancellation latency.
+
+## Import profiling and cancellation rerun
+
+### Cross-version libclang checks
+
+We repeated the six idalib trials above sequentially, with other work
+running on the host. All six verified the imported names and restored
+the complete preview after undo. These are single trials in seconds.
+
+| Primary → donor | Names | Extra fields | Preview | Apply | Undo |
+|---|---:|---:|---:|---:|---:|
+| Homebrew macOS 22 → 23 | 3,000 | 0 | 0.015 | 0.678 | 0.573 |
+| Homebrew macOS 22 → 23 | 30,000 | 0 | 0.138 | 5.341 | 4.616 |
+| Homebrew macOS 22 → 23 | 3,000 | 200 | 0.044 | 1.041 | 0.857 |
+| Homebrew macOS 22 → 23 | 30,000 | 200 | 0.180 | 6.724 | 5.567 |
+| Debian ARM64 22 → 23 | 23,964 | 200 | 0.118 | 4.814 | 5.232 |
+| Debian x86-64 16 → 19 | 15,604 | 200 | 0.077 | 2.896 | 2.767 |
+
+### LLVM write cost
+
+To profile the current checkout, run the following from the repository root
+with a fully analyzed, symbol-bearing LLVM database on macOS.
+
+```sh
+python3 tools/scripts/lumina_symbol_restore.py llvm.dylib.i64 --profile --cancel
+```
+
+The script masks a private copy and runs one cancellation probe before the
+synchronous timings. The reruns used separate copies of
+one saved, pre-masked IDB and verified the same 100,000 addresses and masked
+names on opening. The baseline used the importer from `f3fe4d9`. The uninstrumented revised
+run repeated the cancellation probe with both importers in memory.
+The timing wrapper measures elapsed time inside `ida_name.set_name`, including
+any synchronous work IDA performs during that call.
+
+| Importer | Names | Preview (s) | Apply (s) | In set_name (s) | Undo (s) | Undo in set_name (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline, profiled | 3,000 | 3.308 | 14.010 | 12.577 | 5.000 | 4.451 |
+| Baseline, profiled | 30,000 | 4.521 | 71.360 | 64.127 | 24.071 | 22.120 |
+| Baseline, profiled | 100,000 | 2.063 | 84.075 | 75.350 | 84.771 | 73.288 |
+| Revised | 3,000 | 0.034 | 2.645 | — | 2.383 | — |
+| Revised | 30,000 | 0.584 | 24.181 | — | 25.327 | — |
+| Revised | 100,000 | 2.639 | 85.593 | — | 87.489 | — |
+| Revised, profiled | 100,000 | 0.840 | 83.731 | 78.572 | 85.028 | 75.756 |
+
+The revised profile timed only the largest batch after six warm-up previews
+of all 100,000 names. In the same IDA process, preview took a median of
+0.656 s using the baseline and 0.420 s using the revised function-start
+lookup. The order was baseline/revised, revised/baseline, baseline/revised.
+These repeated previews on an open database exclude initial cache costs.
+
+The original 72.113 s import had no per-call instrumentation. In the
+profiled baseline, 75.350 of 84.075 s (89.6%) went into the 100,000 IDA
+rename calls. The revised profile spent 78.572 of 83.731 s (93.8%) there.
+A separate 3,000-name trace spent 0.010 s in SQLite commits.
+Disabling the recovery journal would sacrifice crash protection for little
+gain. We also tried `SN_NOLIST` on 3,000 renames. It cut the rename loop
+from 2.265 to 1.327 s, but the Names list lost all 3,000 entries. We
+stopped a rebuild after more than 75 s and kept normal name visibility.
+The single trials ran under variable load. They do not establish a
+throughput improvement.
+
+### How quickly does Cancel respond?
+
+On the same 100,000-name plan, a precise Qt timer scheduled a Cancel click
+5 ms into the next write slice after at least 1,024 writes. We ran three
+pairs in one IDA 9.4 process in baseline/revised, revised/baseline and
+baseline/revised order. Each probe checked all 100,000 masked names and
+verified that the recovery journal was gone.
+
+| Median of three trials | Baseline | Revised |
+|---|---:|---:|
+| Writes completed before rollback | 1,280 | 1,042 |
+| Scheduled click to button dispatch | 221.5 ms | 12.4 ms |
+| Dispatch to rollback start | 3.3 ms | 4.1 ms |
+| Rollback | 1,091.3 ms | 984.9 ms |
+| Scheduled click to completion | 1,311.0 ms | 1,001.6 ms |
+
+The dialog now yields during a 256-field journal batch, targeting 16 ms
+between opportunities for Qt to handle input. Dispatch lag ranged from
+216.5–257.6 ms before and 12.4–12.7 ms after. Rollback still has to rename
+every changed function. A later click can take considerably longer to
+finish. These timings measure a programmatic button click, excluding
+physical input and display latency.

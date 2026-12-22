@@ -2,6 +2,7 @@
 
 import json
 from typing import NamedTuple
+from time import perf_counter
 import zlib
 
 from . import lumina_review
@@ -57,8 +58,16 @@ def _identity():
 def _read(address, field):
     import ida_funcs
 
-    func = ida_funcs.get_func(address)
-    if func is None or func.start_ea != address:
+    if field == "name" and hasattr(ida_funcs, "get_func_start"):
+        import ida_idaapi
+
+        start = ida_funcs.get_func_start(address)
+        if start == ida_idaapi.BADADDR:
+            start = None
+    else:
+        func = ida_funcs.get_func(address)
+        start = func.start_ea if func is not None else None
+    if start != address:
         raise ValueError(f"No function starts at {address:#x}.")
     if field == "name":
         import ida_bytes
@@ -161,6 +170,7 @@ def has_undo():
 
 
 CHUNK = 256
+SLICE_SECONDS = 0.016
 
 
 def _journal_path():
@@ -191,16 +201,20 @@ def _check(c, expected):
         raise ValueError(f"Local edits at {c.address:#x}. Refresh the preview.")
 
 
-def _rollback(done, restore, path):
+def _rollback(done, restore, path, cooperative=False):
+    deadline = 0
     for index, c in enumerate(reversed(done)):
-        if index % CHUNK == 0:
+        if index % CHUNK == 0 or (cooperative and perf_counter() >= deadline):
             yield "Rolling back", index, len(done)
+            if cooperative:
+                deadline = perf_counter() + SLICE_SECONDS
             if path != _journal_path() or c.identity != _identity():
                 raise ValueError("Reopen the original IDB to recover.")
         current = _read(c.address, c.field)
         if current == _value(c, restore):
             continue
-        _check(c, not restore)
+        if current != _value(c, not restore):
+            raise ValueError(f"Local edits at {c.address:#x}. Refresh the preview.")
         _write(c, not restore)
         _check(c, restore)
 
@@ -245,7 +259,7 @@ def _pack(changes):
     return zlib.compress(json.dumps(changes).encode(), 1)
 
 
-def steps(changes=None, cancelled=lambda: False):
+def steps(changes=None, cancelled=None):
     """Advance one main-thread slice at a time. None requests undo."""
     from contextlib import closing
     import sqlite3
@@ -275,7 +289,7 @@ def steps(changes=None, cancelled=lambda: False):
     identity = _identity()
 
     def guard():
-        if cancelled():
+        if cancelled is not None and cancelled():
             raise ValueError("Cancelled.")
         if (
             path != _journal_path()
@@ -312,11 +326,12 @@ def steps(changes=None, cancelled=lambda: False):
         with closing(sqlite3.connect(path)) as db:
             db.execute("PRAGMA synchronous=FULL")
             for i in range(0, len(changes), CHUNK):
-                yield "Undoing" if restore else "Importing", i, len(changes)
+                phase = "Undoing" if restore else "Importing"
+                yield phase, i, len(changes)
                 guard()
+                if cancelled is not None:
+                    deadline = perf_counter() + SLICE_SECONDS
                 chunk = changes[i : i + CHUNK]
-                for c in chunk:
-                    _check(c, restore)
                 # Persist the spelling IDA will return even if we die inside _write.
                 journal = [
                     c._replace(after=_canonical_type(c.after))
@@ -327,6 +342,12 @@ def steps(changes=None, cancelled=lambda: False):
                 db.commit()
                 canonical = False
                 for c in chunk:
+                    if cancelled is not None and perf_counter() >= deadline:
+                        yield phase, len(done), len(changes)
+                        guard()
+                        deadline = perf_counter() + SLICE_SECONDS
+                    # A user may have edited any remaining field during a yield.
+                    _check(c, restore)
                     _write(c, restore)
                     done.append(c)
                     actual = _read(c.address, c.field)
@@ -347,7 +368,7 @@ def steps(changes=None, cancelled=lambda: False):
         if not root.altset(0, level - 1 if restore else level + 1):
             raise ValueError("Cannot update bulk history.")
     except Exception as exc:
-        yield from _rollback(done, restore, path)
+        yield from _rollback(done, restore, path, cancelled is not None)
         path.unlink()
         raise ValueError(str(exc)) from exc
     path.unlink()

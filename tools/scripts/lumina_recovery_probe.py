@@ -83,7 +83,11 @@ def child():
                     ida_name.get_name(functions[0]) == proposed[0]
                     and not dialog.cancelled
                 ):
-                    assert partial()
+                    current = names()
+                    written = sum(a == b for a, b in zip(current, proposed))
+                    assert 0 < written < len(current)
+                    assert current == proposed[:written] + original[written:]
+                    report["cancel_count"] = written
                     dialog.cancel_button.click()
                     report["clicked"] = True
                 return

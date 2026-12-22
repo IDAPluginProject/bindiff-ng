@@ -129,25 +129,28 @@ preflights all changes, verifies each write and attempts to roll back on
 failure. A rollback conflict leaves the recovery journal intact. Save the IDB to
 persist the undo stack. **Undo last IDB batch** targets the last batch in
 the active database. Changed fields or a changed image base block undo.
-IDA yields to the event loop between slices of 256 entries. IDB writes
-remain on the main thread. Use **Cancel operation** to roll back a partial
+IDA writes on the main thread. During import, undo and cancellation rollback,
+the dialog yields to the event loop after up to 256 fields or roughly 16 ms,
+whichever comes first. A slow IDA call or disk write can exceed that target.
+After yielding, the importer rechecks each field before writing it. Use **Cancel operation** to roll back a partial
 import or undo. Rollback itself must finish before closing the dialog.
 
 ### Recovering an interrupted operation
 
-Each slice is journaled before writing. Reopen the original IDB at the same
+Each batch of up to 256 fields is journaled before writing. Reopen the original IDB at the same
 path and use **Bulk metadata… → Recover interrupted batch**. Recovery checks
 the input digest, image base, undo depth and current values. If an edit
 doesn't match either expected state, stop and inspect the conflict. The journal
 includes the expected IDA spelling of each prototype before the first
-write in a slice. Keep the journal under
+write in a batch. Keep the journal under
 `~/.bindiff/recovery` until recovery succeeds. It contains private metadata.
 
 This protects bulk edits in a readable IDB. It cannot repair a corrupted
 IDB or recover unrelated unsaved work. Keep a separate database backup.
 The [IDA probe](../tools/scripts/lumina_recovery_probe.py) uses a disposable
-600-function program. It clicks Cancel after 256 writes, verifies all 600
-names, starts a second import, checkpoints after 256 names and one normalized
+600-function program. It clicks Cancel when the first partial import becomes
+visible and records the number of writes (256 in our IDA 9.4 run). It verifies
+all 600 names, starts a second import, checkpoints after 256 names and one normalized
 prototype, then forces exit 73 inside the prototype write. A fresh IDA 9.4
 process recovered all 257 changes and checked the original type and all
 600 names.
