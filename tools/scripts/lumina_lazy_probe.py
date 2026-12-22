@@ -68,15 +68,16 @@ def child():
         assert ida_loader.save_database(str(root / "sample.i64"), 0)
         finish()
         return
-    inspect("reopened")
-    assert not report["reopened"][1]
-    assert ida_name.get_name(ea) == "unrebuilt_marker"
-    assert ida_name.set_name(ea, "unrebuilt_marker", ida_name.SN_NON_AUTO)
-    inspect("same_name")
-    assert report["same_name"][1]
-    assert ida_name.set_name(ea, "restored_marker", ida_name.SN_NON_AUTO)
-    inspect("renamed")
-    assert ida_name.is_in_nlist(ea)
+    if phase == "reopen":
+        inspect("reopened")
+        assert not report["reopened"][1]
+        assert ida_name.get_name(ea) == "unrebuilt_marker"
+        assert ida_name.set_name(ea, "unrebuilt_marker", ida_name.SN_NON_AUTO)
+        inspect("same_name")
+        assert report["same_name"][1]
+        assert ida_name.set_name(ea, "restored_marker", ida_name.SN_NON_AUTO)
+        inspect("renamed")
+        assert ida_name.is_in_nlist(ea)
     from types import SimpleNamespace
     from bindiff.lumina_batches import request
     from bindiff.lumina_store import Store
@@ -85,29 +86,34 @@ def child():
 
     store = Store(root / "reviews.sqlite")
     binary = ida_nalt.retrieve_input_file_sha256().hex()
-    addresses = [
-        a for a in idautils.Functions() if "original_" in ida_name.get_name(a)
-    ][:2]
-    original = list(map(ida_name.get_name, addresses))
-    reviews = []
-    for i, a in enumerate(addresses):
-        ctx = dict(
-            binary=binary,
-            peer_binary="b" * 64,
-            address=hex(a),
-            peer_address=hex(a),
-            confidence=0.9,
-            algorithm="fixture",
-            code=live_code(a),
-            source="IDA",
-        )
-        published = store.request(
-            dict(ctx, action="publish", fields={"name": f"visited_{i}"})
-        )
-        reviews.append(
-            dict(ctx, action="review", candidate=published["candidates"][0]["id"])
-        )
-        store.request(dict(reviews[-1], decision="accepted"))
+    fixture = Path("fixture.json")
+    if phase == "resume":
+        addresses, original, reviews = json.loads(fixture.read_text())
+    else:
+        addresses = [
+            a for a in idautils.Functions() if "original_" in ida_name.get_name(a)
+        ][:2]
+        original = list(map(ida_name.get_name, addresses))
+        reviews = []
+        for i, a in enumerate(addresses):
+            ctx = dict(
+                binary=binary,
+                peer_binary="b" * 64,
+                address=hex(a),
+                peer_address=hex(a),
+                confidence=0.9,
+                algorithm="fixture",
+                code=live_code(a),
+                source="IDA",
+            )
+            published = store.request(
+                dict(ctx, action="publish", fields={"name": f"visited_{i}"})
+            )
+            reviews.append(
+                dict(ctx, action="review", candidate=published["candidates"][0]["id"])
+            )
+            store.request(dict(reviews[-1], decision="accepted"))
+        fixture.write_text(json.dumps([addresses, original, reviews]))
     db = SimpleNamespace(
         files=lambda: [SimpleNamespace(hash=binary)],
         matches=lambda: [SimpleNamespace(address_primary=a) for a in addresses],
@@ -118,22 +124,73 @@ def child():
     for field, box in dialog.fields.items():
         box.setChecked(field == "name")
     assert ida_kernwin.jumpto(ea)
-    dialog.load(False)
+    if phase == "reopen":
+        dialog.load(False)
 
-    def verify():
+    def search_jump(i):
+        dialog.search.setText(f"VISITED_{i}")
+        while dialog.table.model().rowCount() != 1:
+            yield
+        index = dialog.table.model().index(0, 0)
+        assert ida_name.get_name(addresses[i]) == original[i]
+        dialog.table.doubleClicked.emit(index)
+        while dialog.lazy and dialog.lazy.remaining == 2 - i:
+            yield
+        assert ida_name.get_name(addresses[i]) == f"visited_{i}", dialog.status.text()
+        assert ida_name.is_in_nlist(addresses[i])
+
+    def arm():
+        dialog.load(False)
         while not dialog.isEnabled() or dialog.job is not None:
             yield
         assert dialog.arm_button.isEnabled(), dialog.status.text()
         dialog.arm_button.click()
-        assert dialog.lazy.remaining == 2
-        assert list(map(ida_name.get_name, addresses)) == original
+        assert dialog.lazy.remaining == 2, dialog.status.text()
+
+    def verify():
         a, b = addresses
+        if phase == "reopen":
+            while not dialog.isEnabled() or dialog.job is not None:
+                yield
+            assert dialog.arm_button.isEnabled(), dialog.status.text()
+            dialog.arm_button.click()
+            assert dialog.lazy.remaining == 2
+            assert list(map(ida_name.get_name, addresses)) == original
+            yield from search_jump(0)
+            report["visit"] = dialog.status.text()
+            assert ida_name.get_name(b) == original[1]
+            dialog.stop_button.click()
+            assert ida_loader.save_database(str(root / "sample.i64"), 0)
+            return
+
+        assert dialog.lazy is None and dialog.resume_button.isEnabled()
+        assert ida_name.get_name(a) == "visited_0"
+        dialog.resume_button.click()
+        while not dialog.isEnabled() or dialog.job is not None:
+            yield
+        assert dialog.lazy.remaining == 1, dialog.status.text()
+        report["resumed"] = dialog.status.text()
+        yield from search_jump(1)
+        assert ida_name.set_name(a, "manual_conflict", ida_name.SN_NON_AUTO)
+        dialog.undo()
+        while dialog.job is not None:
+            yield
+        report["blocked_undo"] = dialog.status.text()
+        assert ida_name.get_name(a) == "manual_conflict"
+        assert ida_name.get_name(b) == "visited_1"
+        assert ida_name.set_name(a, "visited_0", ida_name.SN_NON_AUTO)
+        dialog.undo()
+        while dialog.job is not None:
+            yield
+        report["group_undo"] = dialog.status.text()
+        assert list(map(ida_name.get_name, addresses)) == original
+        assert not ui.lumina_bulk.has_undo()
+        assert ida_kernwin.jumpto(ea)
+        yield from arm()
         assert ida_kernwin.jumpto(a)
         while dialog.lazy and dialog.lazy.remaining == 2:
             yield
-        report["visit"] = dialog.status.text()
-        assert ida_name.get_name(a) == "visited_0" and ida_name.is_in_nlist(a), report
-        assert ida_name.get_name(b) == original[1]
+        assert ida_name.get_name(a) == "visited_0"
         assert ida_name.set_name(b, "manual_edit", ida_name.SN_NON_AUTO)
         assert ida_kernwin.jumpto(b)
         while dialog.lazy:
@@ -205,7 +262,7 @@ def run():
             cwd=root,
             check=True,
         )
-        for phase in ("hide", "reopen"):
+        for phase in ("hide", "reopen", "resume"):
             env = dict(
                 os.environ,
                 IDAUSR=str(root),

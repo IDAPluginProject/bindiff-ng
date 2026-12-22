@@ -157,7 +157,7 @@ every changed function. A later click can take considerably longer to
 finish. These timings measure a programmatic button click, excluding
 physical input and display latency.
 
-## Importing on navigation versus renaming everything
+## Initial import-on-navigation prototype (670069f)
 
 We reopened separate copies of the same pre-masked LLVM IDB in IDA 9.4
 on macOS. All 100,000 addresses and placeholder names were checked on
@@ -200,7 +200,9 @@ you need every name in the database.
 ### Reproduce
 
 Run each mode separately with the symbol-bearing IDB. The public harness
-masks a fresh private copy each time. For the second lazy trial we also
+masks a fresh private copy each time. The current `--lazy` mode measures the
+persistent session below. To reproduce the original per-visit undo behavior,
+use commit `670069f`. For the second lazy trial we also
 wrapped the first visit with Python's cProfile and timed the second visit
 separately.
 
@@ -228,3 +230,54 @@ names were correct. The raw write and rebuild took **212.383 seconds**
 combined, even without the importer's validation, journal and undo path.
 For this workload the rebuild alone cost more than the complete eager
 import. The plugin keeps normal list visibility.
+
+## Persistent virtual symbols and grouped undo
+
+The revised `--lazy` probe used a fresh copy of the same pre-masked LLVM
+database in IDA 9.4. It previewed 100,000 names in 0.585 s. Building
+fixture candidate records, indexing the names and saving the session in
+the IDB took another 0.746 s. No functions were renamed at this point.
+
+| Search across 100,000 pending names | One query |
+|---|---:|
+| Last address in hexadecimal | 28.1 ms |
+| Last proposed name with case swapped | 10.7 ms |
+| No match | 21.0 ms |
+
+These substring queries deliberately reached the end of the pending list.
+They exclude table rendering. The probe checked the spelling and Names
+list membership of all 100,000 fixture addresses before visits, after
+search, at each visit milestone and after undo. This warmed IDA's Names
+list before the first write, so these results cannot estimate cold startup.
+
+| Operation | Seconds |
+|---|---:|
+| First visit | 0.032 |
+| First 100 visits, cumulative | 0.609 |
+| Resume after 100 visits | 0.651 |
+| First 500 visits, cumulative | 3.106 |
+| One grouped undo of all 500 visits | 0.440 |
+
+The probe resumed from the IDB within the same process. Visit timings
+exclude resume and verification. They include per-visit fixture and
+digest checks but exclude service calls, live review validation and GUI
+polling. The other 99,500 names retained their placeholders. The separate
+small GUI probe saved and reopened the database in another IDA process,
+searched and jumped to pending names across restart, blocked a conflicting
+undo, then restored both visits together once the conflict was resolved.
+It also verified that a revoked review and a local edit each stopped import.
+
+The `--defer-list` rerun hid 100,000 names in 41.197 s and rebuilt the
+list in 166.113 s (207.310 s total). All 481,873 addresses returned
+with no extras, and the 100,000 restored names were correct.
+
+For comparison, the eager rerun used the same pre-masked input in a
+separate IDA process. Cancel dispatched 12.5 ms after its due time and
+rollback finished 1.224 s after that due time, restoring 1,042 names.
+Each row is a single elapsed-time trial under variable load.
+
+| Eager names | Preview (s) | Apply (s) | Inside `set_name` during apply (s) | Undo (s) |
+|---|---:|---:|---:|---:|
+| 3,000 | 0.058 | 2.908 | 2.710 | 2.669 |
+| 30,000 | 0.841 | 26.335 | 24.498 | 24.236 |
+| 100,000 | 2.215 | 91.745 | 81.404 | 91.456 |

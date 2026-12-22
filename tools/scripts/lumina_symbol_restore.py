@@ -180,14 +180,32 @@ def lazy_probe(names):
             expected = name if i < count else f"masked_symbol_{i}"
             if ida_name.get_name(ea) != expected:
                 raise ValueError(f"Unexpected name at {ea:#x}")
-            if i < count and not ida_name.is_in_nlist(ea):
+            if not ida_name.is_in_nlist(ea):
                 raise ValueError(f"Missing Names entry at {ea:#x}")
 
     start = perf_counter()
     plan = bulk.preview((ea, {"name": name}) for ea, name in names.items())
     mid = perf_counter()
-    lazy = LazyNames(plan, verify)
+    candidates = {
+        c.address: dict(address=hex(c.address), fields={"name": c.after}) for c in plan
+    }
+    lazy = LazyNames(plan, verify, candidates=candidates)
     staged = perf_counter()
+    check(0)
+    target = plan[-1]
+    search = {}
+    for label, query in [
+        ("address", hex(target.address)),
+        ("name", target.after.swapcase()),
+        ("absent", "!missing!"),
+    ]:
+        start_search = perf_counter()
+        results = lazy.search(query)
+        search[label] = perf_counter() - start_search
+        if (label == "absent" and results) or (
+            label != "absent" and target not in results
+        ):
+            raise ValueError(f"Unexpected search results for {label}")
     check(0)
     previous = 0
     elapsed = 0.0
@@ -203,12 +221,19 @@ def lazy_probe(names):
             raise ValueError("Unexpected pending count or duplicate visit")
         check(count)
         previous = count
+        if count == 100:
+            lazy.stop()
+            resume_start = perf_counter()
+            lazy = LazyNames.resume(verify)
+            resumed = perf_counter() - resume_start
+            if lazy.remaining != len(names) - count or lazy.visit(plan[0].address):
+                raise ValueError("Visited names returned after resume")
     lazy.stop()
     start_undo = perf_counter()
-    for _ in range(previous):
-        if bulk.undo() != 1:
-            raise ValueError("Lazy undo failed")
+    if bulk.undo() != previous:
+        raise ValueError("Grouped lazy undo failed")
     undo = perf_counter() - start_undo
+    LazyNames.discard()
     check(0)
     if bulk.pending():
         raise ValueError("Unexpected recovery journal")
@@ -218,6 +243,8 @@ def lazy_probe(names):
                 size=len(names),
                 preview=mid - start,
                 stage=staged - mid,
+                search=search,
+                resume=resumed,
                 cumulative_visits=visits,
                 undo=undo,
             )

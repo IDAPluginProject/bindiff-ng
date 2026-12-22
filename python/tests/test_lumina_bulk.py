@@ -269,3 +269,77 @@ def test_name_function_start(monkeypatch, fast):
         bulk._read(11, "name")
     with pytest.raises(ValueError, match="No function"):
         bulk._read(999, "name")
+
+
+def test_grouped_visits_preserve_legacy_boundaries(state):
+    original = state.copy()
+    for address, name, group in [
+        (1, "a", None),
+        (2, "b", "A"),
+        (3, "c", "A"),
+        (1, "d", "B"),
+    ]:
+        bulk.apply(bulk.preview([(address, dict(name=name))]), group=group)
+    assert bulk.undo() == 1
+    assert state[1, "name"][0] == "a"
+    state[2, "name"] = ("manual", "user")
+    with pytest.raises(ValueError, match="Local edits"):
+        bulk.undo()
+    assert state[3, "name"][0] == "c"
+    state[2, "name"] = ("b", "user")
+    assert bulk.undo() == 2
+    assert bulk.undo() == 1 and state == original
+
+
+def test_group_cancel_and_recover_after_history_advance(state, monkeypatch):
+    original = state.copy()
+    plan = bulk.preview([(1, dict(name="a")), (2, dict(name="b"))])
+    for c in plan:
+        bulk.apply([c], group="visits")
+    imported = state.copy()
+    monkeypatch.setattr(bulk, "CHUNK", 1)
+    with pytest.raises(ValueError, match="Cancelled"):
+        bulk._run(bulk.steps(None, lambda: state != imported))
+    assert state == imported and not bulk.pending()
+    root = bulk._node()
+    advance = root.altset
+
+    def exit_after_commit(index, depth):
+        assert depth == 0
+        advance(index, depth)
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(root, "altset", exit_after_commit)
+        with pytest.raises(SystemExit):
+            bulk.undo()
+    assert state == original and bulk.pending()
+    assert bulk.recover() == 2 and state == imported
+    assert bulk.undo() == 2 and state == original
+
+
+def test_group_reused_level_and_duplicate_field(state):
+    first = bulk.preview([(1, dict(name="one"))])
+    bulk.apply(first, group="session")
+    bulk.apply(bulk.preview([(1, dict(name="two"))]), group="session")
+    assert bulk.top_group() == "session"
+    assert bulk.undo() == 1 and state[1, "name"][0] == "one"
+    bulk.apply(bulk.preview([(2, dict(name="independent"))]))
+    assert bulk.top_group() is None
+    assert bulk.undo() == 1 and bulk.top_group() == "session"
+    assert bulk.undo() == 1 and bulk.top_group() is None
+
+
+def test_legacy_journal_recovery(state):
+    import sqlite3
+    from contextlib import closing
+
+    original = state.copy()
+    plan = bulk.preview([(1, dict(name="new"))])
+    bulk.apply(plan)
+    with closing(sqlite3.connect(bulk._journal_path())) as db, db:
+        db.execute("CREATE TABLE batch(identity TEXT, restore INTEGER, level INTEGER)")
+        db.execute("INSERT INTO batch VALUES('fixture',0,0)")
+        db.execute("CREATE TABLE chunks(id INTEGER PRIMARY KEY,data BLOB)")
+        db.execute("INSERT INTO chunks VALUES(0,?)", (bulk._pack(plan),))
+    assert bulk.recover() == 1 and state == original and not bulk.has_undo()

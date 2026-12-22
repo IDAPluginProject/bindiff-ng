@@ -252,9 +252,10 @@ to the active IDB. The browser keeps its own reversible overlay.
 
 To rename only the functions you explore in IDA, open **Bulk metadata…**,
 select **Name** alone, then click **Preview batch** → **Import names on visit**.
-Leave the dialog open while navigating. [This opt-in prototype](docs/lumina-roundtrip.md#import-names-on-visit)
-writes each visited name to the IDB with its own undo step. **Stop** discards
-pending imports and keeps completed renames.
+[Search pending symbols](docs/lumina-roundtrip.md#import-names-on-visit)
+by name or address and double-click a result to visit it. **Pause** or close
+the dialog and save the IDB to resume later. **Undo last IDB batch** restores
+the visited names together.
 
 IDA bulk operations support cancellation and recovery after a process
 exit. See [recovery instructions](docs/lumina-roundtrip.md#recovering-an-interrupted-operation),

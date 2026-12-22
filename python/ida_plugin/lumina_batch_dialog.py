@@ -106,15 +106,29 @@ class BatchDialog(QtWidgets.QDialog):
         self.arm_button.setAutoDefault(False)
         self.arm_button.setToolTip(
             "Preview names only. While this dialog is open, visiting a reviewed "
-            "function changes its IDB name. Undo one name at a time."
+            "function changes its IDB name. Undo visits as one group."
         )
         self.arm_button.clicked.connect(self.arm_lazy)
         options.addWidget(self.arm_button)
-        self.stop_button = QtWidgets.QPushButton("Stop")
+        self.stop_button = QtWidgets.QPushButton("Pause")
         self.stop_button.setAutoDefault(False)
         self.stop_button.clicked.connect(self.stop_lazy)
         options.addWidget(self.stop_button)
+        self.resume_button = QtWidgets.QPushButton("Resume session")
+        self.discard_button = QtWidgets.QPushButton("Discard pending")
+        for button in (self.resume_button, self.discard_button):
+            button.setAutoDefault(False)
+            options.addWidget(button)
+        self.resume_button.clicked.connect(lambda: self.arm_lazy(True))
+        self.discard_button.clicked.connect(self.discard_lazy)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText(
+            "Search pending names or addresses · first 100 results · double-click to visit"
+        )
+        self.search.textChanged.connect(self.filter_lazy)
+        layout.addWidget(self.search)
         self.table = QtWidgets.QTableView()
+        self.table.doubleClicked.connect(self.jump_lazy)
         self.table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.table)
         self.status = QtWidgets.QLabel()
@@ -144,21 +158,74 @@ class BatchDialog(QtWidgets.QDialog):
                 self.controls.append(button)
             if label == "Recover interrupted batch":
                 self.recover_button = button
+            if label == "Undo last IDB batch":
+                self.undo_button = button
             if label == "Import batch":
                 self.apply = button
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.finish)
         self.reset()
 
-    def arm_lazy(self):
+    def session_controls(self):
+        saved = LazyNames.saved()
+        self.resume_button.setEnabled(
+            saved and self.lazy is None and not lumina_bulk.pending()
+        )
+        self.undo_button.setEnabled(not lumina_bulk.pending() and LazyNames.can_undo())
+        self.discard_button.setEnabled(saved and not lumina_bulk.pending())
+        self.search.setEnabled(self.lazy is not None)
+
+    def discard_lazy(self):
         try:
             self.check()
-            if not self.arm_button.isEnabled() or lumina_bulk.pending():
+            LazyNames.discard()
+            self.reset()
+            self.status.setText(
+                "Pending names discarded. Imported names remain in the IDB."
+            )
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def filter_lazy(self):
+        if self.lazy is not None:
+            self.model = Changes(self.lazy.search(self.search.text()))
+            self.table.setModel(self.model)
+
+    def jump_lazy(self, index):
+        import ida_kernwin
+
+        if self.lazy is not None and index.isValid():
+            ea = self.model.changes[index.row()].address
+            if ida_kernwin.jumpto(ea):
+                self.last_function = None
+                self.visit_queue = None
+                self.poll_lazy()
+
+    def arm_lazy(self, resume=False):
+        try:
+            self.check()
+            if (
+                not (self.resume_button if resume else self.arm_button).isEnabled()
+                or lumina_bulk.pending()
+            ):
                 raise ValueError("Preview names only before starting.")
-            if self.preview_path != lumina_bulk._journal_path():
+            if not resume and self.preview_path != lumina_bulk._journal_path():
                 raise ValueError("IDB changed. Preview again.")
             self.last_function = _current_function()
-            self.lazy = LazyNames(self.model.changes, self.verify_visit)
+            if resume:
+                self.reset()
+                self.lazy = LazyNames.resume(self.verify_visit)
+                self.candidates = self.lazy.candidates
+                allowed = {
+                    m.address_primary for m in self.controller.database.matches()
+                }
+                if not self.candidates.keys() <= allowed:
+                    raise ValueError("Reopen the original comparison.")
+            else:
+                self.lazy = LazyNames(
+                    self.model.changes, self.verify_visit, candidates=self.candidates
+                )
+            self.session_controls()
             self.arm_button.setEnabled(False)
             self.apply.setEnabled(False)
             self.stop_button.setEnabled(True)
@@ -169,14 +236,15 @@ class BatchDialog(QtWidgets.QDialog):
             self.status.setText(str(exc))
 
     def lazy_status(self):
+        self.filter_lazy()
         self.status.setText(
             f"Import on visit · {self.lazy.remaining} pending · "
-            "Each visited name creates one IDB undo step."
+            "Undo restores this group. Save the IDB to keep pending names."
         )
 
     def stop_lazy(self):
         self.reset()
-        self.status.setText("Stopped. Already imported names remain in the IDB.")
+        self.status.setText("Paused. Resume to continue importing names.")
 
     def verify_visit(self, ea):
         from .lumina_fresh import verified_items
@@ -200,6 +268,7 @@ class BatchDialog(QtWidgets.QDialog):
                     if result["candidates"] != [self.candidates[current]]:
                         raise ValueError("Review changed. Preview again.")
                     self.lazy.visit(current)
+                    self.session_controls()
                     if not self.lazy.remaining:
                         self.reset()
                         self.status.setText("All visited names imported.")
@@ -228,6 +297,8 @@ class BatchDialog(QtWidgets.QDialog):
             self.lazy.stop()
             self.lazy = None
         self.visit_queue = None
+        self.search.clear()
+        self.session_controls()
         self.candidates = {}
         self.arm_button.setEnabled(False)
         self.stop_button.setEnabled(False)
@@ -238,6 +309,8 @@ class BatchDialog(QtWidgets.QDialog):
         self.status.setText(
             "Interrupted operation found. Recover before importing."
             if lumina_bulk.pending()
+            else "Resume or discard the pending session before a new import."
+            if LazyNames.saved()
             else ""
         )
 
@@ -292,6 +365,8 @@ class BatchDialog(QtWidgets.QDialog):
         items = verified_items(result["candidates"], self.controller)
         changes = yield from lumina_bulk.preview_steps(items, lambda: self.cancelled)
         if self.applying:
+            if LazyNames.saved():
+                raise ValueError("Discard the pending session before a new import.")
             if changes != self.model.changes:
                 raise ValueError("Local edits detected. Preview again.")
             count = yield from lumina_bulk.steps(changes, lambda: self.cancelled)
@@ -314,6 +389,8 @@ class BatchDialog(QtWidgets.QDialog):
         self.arm_button.setEnabled(False)
         self.cancelled = False
         self.job = job
+        self.resume_button.setEnabled(False)
+        self.discard_button.setEnabled(False)
         for button in self.controls:
             button.setEnabled(False)
         self.cancel_button.setEnabled(not recovery)
@@ -337,11 +414,17 @@ class BatchDialog(QtWidgets.QDialog):
         self.job = None
         for button in self.controls:
             button.setEnabled(True)
+        self.session_controls()
         self.cancel_button.setEnabled(False)
         self.recover_button.setEnabled(lumina_bulk.pending())
-        self.apply.setEnabled(bool(self.model.changes) and not lumina_bulk.pending())
+        self.apply.setEnabled(
+            bool(self.model.changes)
+            and not lumina_bulk.pending()
+            and not LazyNames.saved()
+        )
         self.arm_button.setEnabled(
             self.apply.isEnabled()
+            and not LazyNames.saved()
             and self.fields["name"].isChecked()
             and not self.fields["type"].isChecked()
             and not self.fields["comment"].isChecked()
@@ -357,7 +440,12 @@ class BatchDialog(QtWidgets.QDialog):
         if recover:
             count = yield from lumina_bulk.recover_steps()
         else:
+            if not LazyNames.can_undo():
+                raise ValueError(
+                    "Discard the pending session before undoing another batch."
+                )
             count = yield from lumina_bulk.steps(None, lambda: self.cancelled)
+            LazyNames.discard()
         self.reset()
         return f"Restored {count} fields."
 

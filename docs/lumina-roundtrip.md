@@ -137,27 +137,36 @@ import or undo. Rollback itself must finish before closing the dialog.
 
 ### Import names on visit
 
-This IDA-only prototype lets you preview the whole comparison and pay the
-write cost only for functions you visit. Preview still checks the full list.
+This IDA-only mode previews the whole comparison and writes names as
+you explore. The session stores the reviewed candidates and progress in
+the IDB. Save the database to keep that state across restarts.
 
 1. Accept candidates in the inspector. Open **Bulk metadata…** with only
    **Name** selected and click **Preview batch**.
-2. Review the proposed names and click **Import names on visit**.
-   Arming changes nothing in the IDB. Navigate to another reviewed function
-   with the dialog open. To rename your starting function, leave and revisit it.
-3. Check the pending count and IDA's Names window. A successful visit writes
-   a real IDB name. Pending names are absent from native name searches.
-4. Click **Stop** or close the dialog to discard the remaining queue.
-   **Undo last IDB batch** stops the queue and undoes one completed visit
-   at a time. A new preview also clears the queue.
+2. Review the proposed names and click **Import names on visit**. Starting
+   a session saves its plan without renaming any functions.
+3. Search the pending list by current name, proposed name or hexadecimal
+   address. The filter matches case-insensitive substrings and shows the
+   first 100 results. Double-click a row to visit it or navigate in IDA
+   with the dialog open. Pending names appear in this filter only. Once
+   imported they appear in IDA's native Names window.
+4. **Pause** or close the dialog to suspend writes. Reopen the original
+   comparison and click **Resume session** to continue. Reopening an IDB
+   alone never starts writes. **Discard pending** drops the saved queue
+   and leaves completed renames in place.
+
+**Undo last IDB batch** restores all contiguous visits from the session,
+including visits before a pause or restart. A successful group undo also
+discards pending names. A conflicting manual edit blocks the whole undo.
+Resolve any interrupted operation first. To perform a new batch import or
+undo an unrelated batch, finish or discard the saved session.
 
 The dialog polls the current function every 100 ms and asks the service to
 recheck one accepted candidate in the background. Keep the service running.
 A brief visit can be skipped if you navigate away before the response.
 Return to that function to retry. The plugin checks the database, live
 function evidence and local name again before each write. A changed review,
-conflicting edit or failed check stops the queue. Preview again after
-resolving the conflict.
+conflicting edit or failed check stops the queue. Resolve the conflict or discard the saved session and preview again.
 
 Run `python3 tools/scripts/lumina_lazy_probe.py` on macOS with IDA 9.4
 to check navigation, native name visibility, manual edits and undo on a

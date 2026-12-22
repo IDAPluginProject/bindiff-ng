@@ -228,7 +228,9 @@ def recover_steps():
     if not path.exists():
         raise ValueError("No interrupted bulk operation.")
     with closing(sqlite3.connect(path)) as db:
-        identity, restore, level = db.execute("SELECT * FROM batch").fetchone()
+        identity, restore, level, *target = db.execute("SELECT * FROM batch").fetchone()
+        # Old journals always advanced or rewound by one.
+        destination = target[0] if target else level + (-1 if restore else 1)
         done = [
             Change(*row)
             for (payload,) in db.execute("SELECT data FROM chunks ORDER BY id")
@@ -237,7 +239,7 @@ def recover_steps():
     root = _node()
     if identity != _identity() or root.altval(0) not in (
         level,
-        level + (-1 if restore else 1),
+        destination,
     ):
         raise ValueError("IDB or undo history changed. Recovery blocked.")
     for index, c in enumerate(done):
@@ -259,7 +261,20 @@ def _pack(changes):
     return zlib.compress(json.dumps(changes).encode(), 1)
 
 
-def steps(changes=None, cancelled=None):
+def _history(level):
+    payload = _node(level).getblob(0, "B")
+    if payload and payload.startswith(b"G:"):
+        header, payload = payload.split(b"\n", 1)
+        return header[2:].decode("utf8"), payload
+    return None, payload
+
+
+def top_group():
+    level = _node().altval(0)
+    return _history(level)[0] if level else None
+
+
+def steps(changes=None, cancelled=None, *, group=None):
     """Advance one main-thread slice at a time. None requests undo."""
     from contextlib import closing
     import sqlite3
@@ -272,20 +287,6 @@ def steps(changes=None, cancelled=None):
         raise ValueError("Recover the interrupted bulk operation first.")
     root = _node()
     level = root.altval(0)
-    if restore:
-        if not level:
-            raise ValueError("No bulk import to undo.")
-        try:
-            payload = _node(level).getblob(0, "B")
-            changes = [
-                Change(*row) for row in reversed(json.loads(zlib.decompress(payload)))
-            ]
-        except Exception as exc:
-            raise ValueError("Cannot read bulk undo history.") from exc
-    else:
-        changes = tuple(changes)
-    if not changes:
-        return 0
     identity = _identity()
 
     def guard():
@@ -298,6 +299,47 @@ def steps(changes=None, cancelled=None):
         ):
             raise ValueError("IDB or history changed.")
 
+    destination = level + 1
+    if restore:
+        if not level:
+            raise ValueError("No bulk import to undo.")
+        # Each visit appends one immutable record. Walk the contiguous run
+        # only at undo time, never rewrite the prior visits on each import.
+        changes = []
+        destination = level
+        seen = set()
+        while destination:
+            if destination != level and (level - destination) % CHUNK == 0:
+                yield "Reading history", level - destination, None
+                guard()
+            try:
+                tag, payload = _history(destination)
+                if destination == level:
+                    group = tag
+                elif tag != group:
+                    break
+                rows = [
+                    Change(*row)
+                    for row in reversed(json.loads(zlib.decompress(payload)))
+                ]
+                if group and any((c.address, c.field) in seen for c in rows):
+                    break
+                if group:
+                    seen.update((c.address, c.field) for c in rows)
+                changes.extend(rows)
+            except Exception as exc:
+                raise ValueError("Cannot read bulk undo history.") from exc
+            destination -= 1
+            if not group:
+                break
+    else:
+        changes = tuple(changes)
+        if group is not None and (
+            not isinstance(group, str) or not group or "\n" in group
+        ):
+            raise ValueError("Invalid undo group.")
+    if not changes:
+        return 0
     for i, c in enumerate(changes):
         if i % CHUNK == 0:
             yield "Checking", i, len(changes)
@@ -313,10 +355,13 @@ def steps(changes=None, cancelled=None):
     try:
         with closing(sqlite3.connect(name)) as db:
             db.execute(
-                "CREATE TABLE batch(identity TEXT, restore INTEGER, level INTEGER)"
+                "CREATE TABLE batch(identity TEXT, restore INTEGER, level INTEGER, destination INTEGER)"
             )
             db.execute("CREATE TABLE chunks(id INTEGER PRIMARY KEY,data BLOB)")
-            db.execute("INSERT INTO batch VALUES(?,?,?)", (identity, restore, level))
+            db.execute(
+                "INSERT INTO batch VALUES(?,?,?,?)",
+                (identity, restore, level, destination),
+            )
             db.commit()
         os.link(name, path)
     finally:
@@ -335,7 +380,8 @@ def steps(changes=None, cancelled=None):
                 # Persist the spelling IDA will return even if we die inside _write.
                 journal = [
                     c._replace(after=_canonical_type(c.after))
-                    if not restore and c.field == "type" and c.after else c
+                    if not restore and c.field == "type" and c.after
+                    else c
                     for c in chunk
                 ]
                 db.execute("INSERT INTO chunks VALUES(?,?)", (i, _pack(journal)))
@@ -363,9 +409,11 @@ def steps(changes=None, cancelled=None):
                     db.commit()
         yield "Finalizing", len(done), len(done)
         guard()
-        if not restore and not _node(level + 1).setblob(_pack(done), 0, "B"):
-            raise ValueError("Cannot persist bulk undo.")
-        if not root.altset(0, level - 1 if restore else level + 1):
+        if not restore:
+            header = b"G:" + group.encode("utf8") + b"\n" if group else b""
+            if not _node(destination).setblob(header + _pack(done), 0, "B"):
+                raise ValueError("Cannot persist bulk undo.")
+        if not root.altset(0, destination):
             raise ValueError("Cannot update bulk history.")
     except Exception as exc:
         yield from _rollback(done, restore, path, cancelled is not None)
@@ -383,8 +431,8 @@ def _run(iterator):
             return result.value
 
 
-def apply(changes):
-    return _run(steps(changes))
+def apply(changes, *, group=None):
+    return _run(steps(changes, group=group))
 
 
 def undo():
