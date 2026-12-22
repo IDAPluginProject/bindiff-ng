@@ -33,9 +33,16 @@ def _release(*args):
 class Changes(QtCore.QAbstractTableModel):
     columns = ("Address", "Field", "Current", "Proposed")
 
-    def __init__(self, changes):
-        super().__init__()
+    def __init__(self, table):
+        super().__init__(table)
+        self.changes = ()
+        table.setModel(self)
+
+    def replace(self, changes):
+        # Keep the table's model and selection model alive across searches.
+        self.beginResetModel()
         self.changes = changes
+        self.endResetModel()
 
     def rowCount(self, parent=QtCore.QModelIndex()):
         return 0 if parent.isValid() else len(self.changes)
@@ -84,7 +91,10 @@ class BatchDialog(QtWidgets.QDialog):
         self.resize(850, 480)
         self.controller = controller
         self.check = check
-        layout = QtWidgets.QVBoxLayout(self)
+        self.stack = QtWidgets.QStackedLayout(self)
+        self.batch_page = QtWidgets.QWidget()
+        self.stack.addWidget(self.batch_page)
+        layout = QtWidgets.QVBoxLayout(self.batch_page)
         layout.addWidget(
             QtWidgets.QLabel(
                 "Current comparison · one accepted candidate per primary function"
@@ -99,6 +109,7 @@ class BatchDialog(QtWidgets.QDialog):
             box.toggled.connect(self.reset)
             self.fields[field] = box
             options.addWidget(box)
+        self.symbols = None
         self.lazy = None
         self.lazy_timer = QtCore.QTimer(self)
         self.lazy_timer.timeout.connect(self.poll_lazy)
@@ -126,8 +137,15 @@ class BatchDialog(QtWidgets.QDialog):
             "Search pending names or addresses · first 100 results · double-click to visit"
         )
         self.search.textChanged.connect(self.filter_lazy)
-        layout.addWidget(self.search)
+        search_row = QtWidgets.QHBoxLayout()
+        layout.addLayout(search_row)
+        search_row.addWidget(self.search)
+        symbols = QtWidgets.QPushButton("Browse symbols…")
+        symbols.setAutoDefault(False)
+        symbols.clicked.connect(self.open_symbols)
+        search_row.addWidget(symbols)
         self.table = QtWidgets.QTableView()
+        self.model = Changes(self.table)
         self.table.doubleClicked.connect(self.jump_lazy)
         self.table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.table)
@@ -138,7 +156,7 @@ class BatchDialog(QtWidgets.QDialog):
         buttons = QtWidgets.QHBoxLayout()
         layout.addLayout(buttons)
         self.job = None
-        self.controls = list(self.fields.values())
+        self.controls = [symbols, *self.fields.values()]
         for label, callback in (
             ("Recover interrupted batch", self.recover),
             ("Cancel operation", self.cancel),
@@ -166,6 +184,46 @@ class BatchDialog(QtWidgets.QDialog):
         self.timer.timeout.connect(self.finish)
         self.reset()
 
+    def open_symbols(self):
+        try:
+            self.check()
+            if self.symbols is None:
+                session = self.lazy
+                if session is None and LazyNames.saved():
+                    session = LazyNames.resume(self.verify_visit)
+                    allowed = {
+                        m.address_primary for m in self.controller.database.matches()
+                    }
+                    if not session.candidates.keys() <= allowed:
+                        raise ValueError("Reopen the original comparison.")
+                if session is not None:
+                    pending = {
+                        ea: item["fields"]["name"]
+                        for ea, item in session.candidates.items()
+                        if ea in session
+                    }
+                else:
+                    pending = {
+                        c.address: c.after
+                        for c in self.model.changes
+                        if c.field == "name"
+                    }
+                self.symbols = SymbolChooser(self, pending)
+                self.stack.addWidget(self.symbols)
+            self.stack.setCurrentWidget(self.symbols)
+            self.symbols.search.setFocus()
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def _symbols_closed(self, *_):
+        self.stack.setCurrentWidget(self.batch_page)
+        self.stack.removeWidget(self.symbols)
+        self.symbols = None
+
+    def close_symbols(self):
+        if self.symbols is not None:
+            self.symbols.close()
+
     def session_controls(self):
         saved = LazyNames.saved()
         self.resume_button.setEnabled(
@@ -188,8 +246,7 @@ class BatchDialog(QtWidgets.QDialog):
 
     def filter_lazy(self):
         if self.lazy is not None:
-            self.model = Changes(self.lazy.search(self.search.text()))
-            self.table.setModel(self.model)
+            self.model.replace(self.lazy.search(self.search.text()))
 
     def jump_lazy(self, index):
         import ida_kernwin
@@ -211,6 +268,7 @@ class BatchDialog(QtWidgets.QDialog):
                 raise ValueError("Preview names only before starting.")
             if not resume and self.preview_path != lumina_bulk._journal_path():
                 raise ValueError("IDB changed. Preview again.")
+            self.close_symbols()
             self.last_function = _current_function()
             if resume:
                 self.reset()
@@ -268,6 +326,10 @@ class BatchDialog(QtWidgets.QDialog):
                     if result["candidates"] != [self.candidates[current]]:
                         raise ValueError("Review changed. Preview again.")
                     self.lazy.visit(current)
+                    if self.symbols is not None:
+                        self.symbols.imported(
+                            current, self.candidates[current]["fields"]["name"]
+                        )
                     self.session_controls()
                     if not self.lazy.remaining:
                         self.reset()
@@ -292,6 +354,7 @@ class BatchDialog(QtWidgets.QDialog):
             self.status.setText(f"Import on visit stopped. {exc}")
 
     def reset(self):
+        self.close_symbols()
         self.lazy_timer.stop()
         if self.lazy is not None:
             self.lazy.stop()
@@ -302,8 +365,7 @@ class BatchDialog(QtWidgets.QDialog):
         self.candidates = {}
         self.arm_button.setEnabled(False)
         self.stop_button.setEnabled(False)
-        self.model = Changes(())
-        self.table.setModel(self.model)
+        self.model.replace(())
         self.apply.setEnabled(False)
         self.recover_button.setEnabled(lumina_bulk.pending())
         self.status.setText(
@@ -377,13 +439,13 @@ class BatchDialog(QtWidgets.QDialog):
             int(item["address"], 16): item for item in result["candidates"]
         }
         self.token = result["token"]
-        self.model = Changes(changes)
-        self.table.setModel(self.model)
+        self.model.replace(changes)
         self.table.setColumnWidth(0, 155)
         self.table.setColumnWidth(2, 260)
         return f"{len(changes)} changes · {result['conflicts']} conflicting functions skipped"
 
     def start(self, job, recovery=False):
+        self.close_symbols()
         if self.lazy is not None:
             self.reset()
         self.arm_button.setEnabled(False)
@@ -466,7 +528,238 @@ class BatchDialog(QtWidgets.QDialog):
         if self.job is not None:
             self.cancel()
             return
+        self.table.clearFocus()
+        self.close_symbols()
         self.timer.stop()
         if self.lazy is not None:
             self.reset()
         super().done(result)
+
+
+class SymbolsModel(Changes):
+    columns = ("Address", "Native name", "Pending name")
+
+    @property
+    def rows(self):
+        return self.changes
+
+    def columnCount(self, parent=QtCore.QModelIndex()):
+        return len(self.columns)
+
+
+class SymbolChooser(QtWidgets.QWidget):
+    """Keep the native chooser model untouched. Only IDA's main thread reads it."""
+
+    def __init__(self, parent, pending):
+        from .lumina_overlay import NamesOverlay
+        from .lumina_symbols import SymbolIndex
+
+        super().__init__(parent)
+        self.setWindowTitle("BinDiff symbols")
+        self.resize(900, 480)
+        self.index = SymbolIndex(pending)
+        self.overlay = NamesOverlay(lambda ea: self.index.pending.get(ea))
+        layout = QtWidgets.QVBoxLayout(self)
+        self.mode = QtWidgets.QLabel()
+        self.mode.setText(
+            "Import on visit is active. Navigation can rename functions."
+            if parent.lazy is not None
+            else "Browse only. Navigation leaves names unchanged."
+        )
+        layout.addWidget(self.mode)
+        controls = QtWidgets.QHBoxLayout()
+        layout.addLayout(controls)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText("Search names or hexadecimal addresses")
+        back = QtWidgets.QPushButton("Back to imports")
+        back.setAutoDefault(False)
+        back.clicked.connect(self.close)
+        controls.addWidget(back)
+        controls.addWidget(self.search)
+        self.source = QtWidgets.QComboBox()
+        self.source.addItems(["All", "Pending", "Native"])
+        if pending:
+            self.source.setCurrentText("Pending")
+        controls.addWidget(self.source)
+        self.overlay_button = QtWidgets.QPushButton("Overlay in Names")
+        self.overlay_button.setCheckable(True)
+        self.overlay_button.setEnabled(bool(pending))
+        self.overlay_button.toggled.connect(self.toggle_overlay)
+        refresh = QtWidgets.QPushButton("Refresh native names")
+        refresh.clicked.connect(self.reload)
+        for button in (self.overlay_button, refresh):
+            button.setAutoDefault(False)
+            controls.addWidget(button)
+        self.table = QtWidgets.QTableView()
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.model = SymbolsModel(self.table)
+        self.table.doubleClicked.connect(self.jump)
+        layout.addWidget(self.table)
+        self.status = QtWidgets.QLabel()
+        self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+        self.debounce = QtCore.QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.timeout.connect(self.filter)
+        self.search.textChanged.connect(self.queue_filter)
+        self.source.currentTextChanged.connect(self.change_source)
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self.scan)
+        self.comparison = getattr(getattr(parent, "controller", None), "database", None)
+        self.identity = lumina_bulk._identity()
+        self.path = lumina_bulk._journal_path()
+        self.watch = QtCore.QTimer(self)
+        self.watch.timeout.connect(self.valid_session)
+        self.loading = False
+        self.loaded = False
+        self.change_source()
+
+        import ida_idp
+        import weakref
+
+        ref = weakref.ref(self)
+
+        class DatabaseHook(ida_idp.IDB_Hooks):
+            def closebase(self):
+                chooser = ref()
+                if chooser is not None:
+                    chooser.close()
+
+        self.hook = DatabaseHook()
+        self.hook.hook()
+        self.watch.start(500)
+
+    def valid_session(self):
+        try:
+            controller = getattr(self.parent(), "controller", None)
+            if (
+                getattr(controller, "database", None) is self.comparison
+                and self.identity == lumina_bulk._identity()
+                and self.path == lumina_bulk._journal_path()
+            ):
+                return True
+        except Exception:
+            pass
+        self.close()
+        return False
+
+    def toggle_overlay(self, enabled):
+        if not enabled:
+            self.overlay.close()
+            return
+        try:
+            self.parent().check()
+            self.search.setFocus()
+            self.overlay.show()
+        except Exception as exc:
+            self.overlay_button.setChecked(False)
+            self.status.setText(str(exc))
+
+    def change_source(self):
+        if (
+            not self.loaded
+            and not self.loading
+            and self.source.currentText() != "Pending"
+        ):
+            self.reload()
+        else:
+            self.filter()
+
+    def reload(self):
+        from .lumina_symbols import SymbolIndex
+
+        self.timer.stop()
+        self.index = SymbolIndex(self.index.pending)
+        self.loading = True
+        self.cursor = 0
+        self.total = None
+        self.loaded = False
+        self.filter()
+        self.status.setText(
+            "Opening the IDA Names list. First access can take several seconds…"
+        )
+        self.timer.start(1)
+
+    def scan(self):
+        import ida_name
+        from time import perf_counter
+
+        self.timer.stop()
+        if not self.valid_session():
+            return
+        try:
+            if self.total is None:
+                self.total = ida_name.get_nlist_size()
+            deadline = perf_counter() + 0.010
+            while self.cursor < self.total:
+                ea = ida_name.get_nlist_ea(self.cursor)
+                name = ida_name.get_nlist_name(self.cursor)
+                self.cursor += 1
+                if name:
+                    self.index.add(ea, name)
+                if self.cursor % 128 == 0 and perf_counter() >= deadline:
+                    break
+            if self.cursor < self.total:
+                self.status.setText(
+                    f"Reading native names · {self.cursor:,} / {self.total:,}"
+                )
+                self.timer.start(1)
+                return
+            self.loading = False
+            self.loaded = True
+            self.filter()
+        except Exception as exc:
+            self.loading = False
+            self.status.setText(str(exc))
+
+    def queue_filter(self):
+        if len(self.index.native) + len(self.index.pending) > 50000:
+            self.debounce.start(120)
+        else:
+            self.filter()
+
+    def filter(self):
+        self.debounce.stop()
+        rows = self.index.search(self.search.text(), self.source.currentText())
+        self.model.replace(rows)
+        self.table.setColumnWidth(0, 155)
+        self.table.setColumnWidth(1, 315)
+        hint = (
+            ""
+            if self.loaded or self.loading
+            else " · Choose All or Native to load IDA names"
+        )
+        self.status.setText(
+            f"{len(rows)} shown · first 500 · double-click to jump{hint}"
+        )
+
+    def imported(self, ea, name):
+        self.index.imported(ea, name)
+        self.overlay.refresh()
+        if self.loading:
+            self.reload()
+        else:
+            self.filter()
+
+    def jump(self, index):
+        import ida_kernwin
+
+        if index.isValid():
+            try:
+                self.parent().check()
+                if not ida_kernwin.jumpto(self.model.rows[index.row()].ea):
+                    raise ValueError("Cannot navigate to this address.")
+            except Exception as exc:
+                self.status.setText(str(exc))
+
+    def closeEvent(self, event):
+        self.search.setFocus()
+        self.table.clearFocus()
+        self.watch.stop()
+        self.debounce.stop()
+        self.timer.stop()
+        self.overlay.close()
+        self.hook.unhook()
+        self.parent()._symbols_closed()
+        event.accept()
+        self.deleteLater()

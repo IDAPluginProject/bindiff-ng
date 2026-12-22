@@ -135,6 +135,29 @@ whichever comes first. A slow IDA call or disk write can exceed that target.
 After yielding, the importer rechecks each field before writing it. Use **Cancel operation** to roll back a partial
 import or undo. Rollback itself must finish before closing the dialog.
 
+### Browse symbols
+
+Open **Bulk metadata…** → **Browse symbols…** to search the native Names
+list. For proposed aliases, first preview a names-only batch or browse a
+saved session. A saved session takes priority over the preview. Opening it
+here leaves import paused. **All** merges proposals and native entries by
+address. When proposals exist the chooser starts in **Pending**. Select
+**All** or **Native** to load IDA names. First access to a large native
+list can pause IDA for several seconds. **Pending** includes proposals
+with no native row. **Native**
+matches only listed symbols. Type a substring or a hexadecimal address.
+Exact addresses appear first. Narrow the query to see matches beyond
+the first 500. IDA supplies native entries incrementally. Use **Refresh
+native names** after external edits.
+
+Double-click to navigate. If you explicitly activated **Import names on
+visit**, navigation can rename a function. Pause first for read-only
+browsing. **Overlay in Names** adds a pending label alongside the existing
+name in IDA's Names window. This display-only label does not create rows,
+change IDA search or update the decompiler. Use the BinDiff chooser to
+find aliases. **Back to imports** removes the labels and returns to the
+batch controls. Close the dialog to pause any armed import.
+
 ### Import names on visit
 
 This IDA-only mode previews the whole comparison and writes names as

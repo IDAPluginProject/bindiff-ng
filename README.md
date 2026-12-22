@@ -250,6 +250,11 @@ comparisons. Inspect the source match, review conflicting versions and
 choose which names, function types and comments to import. IDA writes
 to the active IDB. The browser keeps its own reversible overlay.
 
+To browse proposals without importing, open **Bulk metadata…** with **Name**
+selected, click **Preview batch**, then **Browse symbols…**.
+[Search native and pending names together](docs/lumina-roundtrip.md#browse-symbols)
+or enable **Overlay in Names** to label existing IDA rows.
+
 To rename only the functions you explore in IDA, open **Bulk metadata…**,
 select **Name** alone, then click **Preview batch** → **Import names on visit**.
 [Search pending symbols](docs/lumina-roundtrip.md#import-names-on-visit)

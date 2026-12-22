@@ -281,3 +281,66 @@ Each row is a single elapsed-time trial under variable load.
 | 3,000 | 0.058 | 2.908 | 2.710 | 2.669 |
 | 30,000 | 0.841 | 26.335 | 24.498 | 24.236 |
 | 100,000 | 2.215 | 91.745 | 81.404 | 91.456 |
+
+## Virtual and native symbols on LLVM
+
+Using separate disposable copies of the same pre-masked LLVM IDB in IDA
+9.4, we indexed 100,000 proposed names alongside 481,873 native Names
+entries. These sets overlap. The test checked that all 100,000 stored
+names retained their placeholders and the native list count stayed fixed.
+
+The virtual index took 39 ms to build. Enumerating the initialized native
+list took 596 ms. In a separate cold run the first request for the native
+list size took 6.729 s by itself. Keep this cost separate from filtering
+an already loaded list.
+
+| Query | Scope | Elapsed |
+|---|---|---:|
+| Last pending address, hexadecimal | All | 42.9 ms |
+| Last pending alias, case swapped | All | 15.0 ms |
+| Current IDB name for that address | Native | 23.1 ms |
+| No match | All | 33.3 ms |
+
+These are individual synchronous queries excluding debounce, GUI updates
+and any service calls. The benchmark loads the list in one loop. The
+interactive chooser loads it in batches.
+
+We also captured the top-left 640 × 380 region of the native Names view.
+Each of three rounds averaged ten captures after a warmup, first without
+the overlay and then with it. Median times were 3.99 ms and 6.70 ms per
+capture, respectively. The final region included 18 pending aliases.
+This measures Qt rendering and pixmap capture together. It does not
+measure scrolling, input latency or refresh of the entire Names list.
+The probe verified restoration of the original delegate after every round.
+
+Run these commands separately on a symbol-bearing database. The public
+harness masks a private copy on each run, which can warm the Names list.
+
+```sh
+python3 tools/scripts/lumina_symbol_restore.py llvm.dylib.i64 --symbols
+python3 tools/scripts/lumina_symbol_restore.py llvm.dylib.i64 --lazy
+python3 tools/scripts/lumina_symbol_restore.py llvm.dylib.i64 --profile --cancel
+python3 tools/scripts/lumina_symbol_restore.py llvm.dylib.i64 --defer-list
+```
+
+The eager import rerun under variable load produced the following single
+trials. Cancel dispatched 12.5 ms after its due time. Rollback completed
+1.378 s after that due time, restoring 1,040 names.
+
+| Eager names | Preview (s) | Apply (s) | Inside `set_name` during apply (s) | Undo (s) |
+|---|---:|---:|---:|---:|
+| 3,000 | 0.042 | 2.643 | 2.503 | 2.408 |
+| 30,000 | 0.644 | 24.925 | 23.587 | 24.545 |
+| 100,000 | 2.024 | 88.199 | 77.670 | 90.032 |
+
+The raw deferred trial hid 100,000 names in 48.284 s. Rebuilding took
+184.104 s, for 232.388 s total. All 481,873 original addresses returned
+with no extras and all 100,000 names matched.
+
+In the separate lazy session rerun, preview took 0.672 s and staging
+the persistent plan took 0.687 s. The warmed first visit took 33 ms.
+Cumulative visits took 0.472 s for 100 and 2.593 s for 500. In-process
+resume at the 100-name mark took 0.490 s, measured separately. One
+grouped undo restored all 500 names in 0.378 s. As in the earlier
+session benchmark, visits use fixture verification and exclude GUI
+polling and service requests.

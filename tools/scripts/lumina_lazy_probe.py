@@ -93,6 +93,11 @@ def child():
         addresses = [
             a for a in idautils.Functions() if "original_" in ida_name.get_name(a)
         ][:2]
+        # Include a reviewed function that has no row in the native Names list.
+        assert ida_name.set_name(
+            addresses[1], "not_listed", ida_name.SN_NOLIST | ida_name.SN_NON_AUTO
+        )
+        assert not ida_name.is_in_nlist(addresses[1])
         original = list(map(ida_name.get_name, addresses))
         reviews = []
         for i, a in enumerate(addresses):
@@ -147,12 +152,83 @@ def child():
         dialog.arm_button.click()
         assert dialog.lazy.remaining == 2, dialog.status.text()
 
+    def browse(close_parent=False):
+        from PySide6.QtCore import QRect
+
+        def capture(view, filename, width, height):
+            output = os.environ.get("BD_SYMBOL_CAPTURES")
+            if output:
+                rect = view.rect().intersected(QRect(0, 0, width, height))
+                assert view.grab(rect).save(str(Path(output) / filename))
+
+        a, b = addresses
+        count = ida_name.get_nlist_size()
+        dialog.open_symbols()
+        chooser = dialog.symbols
+        chooser.source.setCurrentText("All")
+        while chooser.loading:
+            yield
+        chooser.search.setText("VISITED_")
+        yield
+        assert {row.ea for row in chooser.model.rows} == {a, b}
+        capture(chooser, "virtual.png", 960, 320)
+        chooser.source.setCurrentText("Native")
+        chooser.search.setText(original[0])
+        yield
+        assert [row.ea for row in chooser.model.rows] == [a]
+        chooser.source.setCurrentText("Pending")
+        chooser.search.setText(hex(b))
+        yield
+        assert [row.ea for row in chooser.model.rows] == [b]
+        chooser.jump(chooser.table.model().index(0, 0))
+        yield
+        assert ida_kernwin.get_screen_ea() == b
+        chooser.overlay_button.click()
+        yield
+        overlay = chooser.overlay
+        view = overlay._view
+        view.setColumnWidth(0, 360)
+        delegate = overlay._delegate
+        assert view.itemDelegateForColumn(0) is delegate
+        model = view.model()
+        root_index = view.rootIndex()
+        for i in range(model.rowCount(root_index)):
+            index = model.index(i, 0, root_index)
+            if index.data() == original[0]:
+                label = delegate.label(index)
+                assert "visited_0" in label and original[0] in label
+                report["overlay"] = label
+                break
+        else:
+            raise ValueError("Missing original row")
+        capture(view, "native.png", 640, 380)
+        if close_parent:
+            dialog.close()
+        else:
+            chooser.close()
+        yield
+        assert dialog.symbols is None
+        if close_parent:
+            assert not dialog.isVisible()
+            dialog.show()
+            yield
+        assert view.itemDelegateForColumn(0) is not delegate
+        assert ida_name.get_nlist_size() == count
+        assert not ida_name.is_in_nlist(b)
+        assert list(map(ida_name.get_name, addresses)) == original
+        assert not ui.lumina_bulk.has_undo()
+        report["browse"] = (
+            "pending-only jump, native filter, teardown and names checked"
+        )
+
     def verify():
         a, b = addresses
         if phase == "reopen":
             while not dialog.isEnabled() or dialog.job is not None:
                 yield
             assert dialog.arm_button.isEnabled(), dialog.status.text()
+            for i in range(3):
+                yield from browse(close_parent=i == 1)
             dialog.arm_button.click()
             assert dialog.lazy.remaining == 2
             assert list(map(ida_name.get_name, addresses)) == original
@@ -288,7 +364,9 @@ def run():
             )
             result = root / "result.json"
             if not result.exists():
-                raise RuntimeError((root / "log").read_text()[-1400:])
+                raise RuntimeError(
+                    (proc.returncode, (root / "log").read_text()[-1400:])
+                )
             data = json.loads(result.read_text())
             print(phase, proc.returncode, data, flush=True)
             assert "error" not in data and proc.returncode == 0
@@ -312,7 +390,9 @@ if __name__ == "__main__":
                 Path("result.json").write_text(
                     json.dumps(dict(error=traceback.format_exc()))
                 )
-                ida_pro.qexit(1)
+                from PySide6.QtCore import QTimer
+
+                QTimer.singleShot(100, lambda: ida_pro.qexit(1))
             return -1
 
         handle = ida_kernwin.register_timer(2500, ready)

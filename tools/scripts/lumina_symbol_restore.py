@@ -1,6 +1,6 @@
 """Run on a disposable copy of a symbol-bearing IDB with IDA 9.4 on macOS.
 
-Usage: python3 tools/scripts/lumina_symbol_restore.py library.i64 [--cancel] [--profile | --lazy | --defer-list]
+Usage: python3 tools/scripts/lumina_symbol_restore.py library.i64 [--cancel] [--profile | --lazy | --defer-list | --symbols]
 """
 
 from pathlib import Path
@@ -159,6 +159,106 @@ def deferred_probe(names):
         raise ValueError("Rebuild failed to preserve names or list membership")
 
 
+def symbols_probe(names):
+    """Measure synchronous index and search, plus visible native widget paints."""
+    import ida_name
+    import ida_kernwin
+    from PySide6.QtCore import QRect, QEventLoop, QTimer
+    from ida_plugin.lumina_overlay import NamesOverlay
+    from ida_plugin.lumina_symbols import SymbolIndex
+
+    start = perf_counter()
+    index = SymbolIndex(names)
+    staged = perf_counter()
+    count = ida_name.get_nlist_size()
+    ready = perf_counter()
+    for i in range(count):
+        index.add(ida_name.get_nlist_ea(i), ida_name.get_nlist_name(i))
+    loaded = perf_counter()
+    ea, pending = next(reversed(names.items()))
+    search = {}
+    for label, query, source in [
+        ("address", hex(ea), "All"),
+        ("alias", pending.swapcase(), "All"),
+        ("current", index.native[ea], "Native"),
+        ("absent", "!missing!", "All"),
+    ]:
+        begin = perf_counter()
+        rows = index.search(query, source)
+        search[label] = perf_counter() - begin
+        expected = [] if label == "absent" else [ea]
+        if [row.ea for row in rows if label == "absent" or row.ea == ea] != expected:
+            raise ValueError(f"Wrong result for {label}")
+    print(
+        json.dumps(
+            dict(
+                size=len(names),
+                native=count,
+                stage=staged - start,
+                list_init=ready - staged,
+                enumerate=loaded - ready,
+                search=search,
+            )
+        ),
+        flush=True,
+    )
+
+    def settle():
+        loop = QEventLoop()
+        QTimer.singleShot(300, loop.quit)
+        loop.exec()
+
+    def paint(view):
+        rect = view.rect().intersected(QRect(0, 0, 640, 380))
+        view.grab(rect)
+        start = perf_counter()
+        for _ in range(10):
+            if view.grab(rect).isNull():
+                raise ValueError("Cannot capture native chooser")
+        return (perf_counter() - start) / 10
+
+    widget = ida_kernwin.open_names_window(ea)
+    ida_kernwin.activate_widget(widget, True)
+    settle()
+    view = ida_kernwin.PluginForm.TWidgetToPyQtWidget(widget)
+    view.setColumnWidth(0, 360)
+    baseline = []
+    painted = []
+    seen = set()
+
+    def lookup(address):
+        if address in names:
+            seen.add(address)
+        return names.get(address)
+
+    overlay = NamesOverlay(lookup)
+    previous = view.itemDelegateForColumn(0)
+    for _ in range(3):
+        baseline.append(paint(view))
+        try:
+            overlay.show()
+            settle()
+            seen.clear()
+            painted.append(paint(view))
+            if not seen:
+                raise ValueError("No pending names painted")
+        finally:
+            overlay.close()
+        settle()
+        if view.itemDelegateForColumn(0) is not previous:
+            raise ValueError("Native delegate not restored")
+    if count != ida_name.get_nlist_size() or any(
+        ida_name.get_name(a) != f"masked_symbol_{i}" for i, a in enumerate(names)
+    ):
+        raise ValueError("Native list or fixture changed")
+    print(
+        json.dumps(
+            dict(normal_grab=baseline, overlay_grab=painted, visible_pending=len(seen))
+        ),
+        flush=True,
+    )
+
+
 def lazy_probe(names):
     """Visit an increasing prefix of one plan without a remote review service."""
     import ida_name
@@ -298,6 +398,8 @@ def measure():
         if len(names) < 2048:
             raise ValueError("Cancellation requires at least 2048 names")
         cancel_probe(bulk.preview((ea, {"name": name}) for ea, name in names.items()))
+    if os.environ.get("BD_SYMBOLS"):
+        return symbols_probe(names)
     if os.environ.get("BD_DEFER_LIST"):
         return deferred_probe(names)
     if os.environ.get("BD_LAZY"):
@@ -336,15 +438,26 @@ if __name__ == "__main__":
         import ida_pro
 
         sys.path.insert(0, os.environ["BD_RESTORE_CHILD"])
-        status = 0
-        with (Path(os.environ["IDAUSR"]) / "results.log").open("w") as output:
-            with redirect_stdout(output), redirect_stderr(output):
-                try:
-                    measure()
-                except Exception:
-                    traceback.print_exc()
-                    status = 1
-        ida_pro.qexit(status)
+        import ida_kernwin
+        import ida_nalt
+
+        def ready():
+            if not ida_nalt.get_input_file_path():
+                return 500
+            status = 0
+            with (Path(os.environ["IDAUSR"]) / "results.log").open("w") as output:
+                with redirect_stdout(output), redirect_stderr(output):
+                    try:
+                        measure()
+                    except Exception:
+                        traceback.print_exc()
+                        status = 1
+            from PySide6.QtCore import QTimer
+
+            QTimer.singleShot(200, lambda: ida_pro.qexit(status))
+            return -1
+
+        timer = ida_kernwin.register_timer(500, ready)
     elif "idaapi" not in sys.modules:
         import argparse
 
@@ -352,6 +465,7 @@ if __name__ == "__main__":
         parser.add_argument("database")
         parser.add_argument("--cancel", action="store_true")
         modes = parser.add_mutually_exclusive_group()
+        modes.add_argument("--symbols", action="store_true")
         modes.add_argument("--profile", action="store_true")
         modes.add_argument(
             "--lazy",
@@ -384,6 +498,7 @@ if __name__ == "__main__":
                     BD_CANCEL="1" if args.cancel else "",
                     BD_DEFER_LIST="1" if args.defer_list else "",
                     BD_LAZY="1" if args.lazy else "",
+                    BD_SYMBOLS="1" if args.symbols else "",
                     BD_PROFILE="1" if args.profile else "",
                     BD_RESTORE_CHILD=str(
                         Path(__file__).resolve().parents[2] / "python"
