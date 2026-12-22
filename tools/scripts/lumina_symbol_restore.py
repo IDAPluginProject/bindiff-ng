@@ -1,6 +1,6 @@
 """Run on a disposable copy of a symbol-bearing IDB with IDA 9.4 on macOS.
 
-Usage: python3 tools/scripts/lumina_symbol_restore.py library.i64 [--cancel] [--profile]
+Usage: python3 tools/scripts/lumina_symbol_restore.py library.i64 [--cancel] [--profile | --lazy | --defer-list]
 """
 
 from pathlib import Path
@@ -106,6 +106,126 @@ def timed(operation, profile):
     )
 
 
+def deferred_probe(names):
+    """Raw IDA visibility experiment. This deliberately bypasses import and undo."""
+    import ida_name
+
+    if not names:
+        raise ValueError("No names to test")
+
+    def listed():
+        return {ida_name.get_nlist_ea(i) for i in range(ida_name.get_nlist_size())}
+
+    original = listed()
+    if not original.issuperset(names):
+        raise ValueError("Masked names missing from the Names list")
+    flags = ida_name.SN_CHECK | ida_name.SN_NON_AUTO | ida_name.SN_NOLIST
+    start = perf_counter()
+    for ea, name in names.items():
+        if not ida_name.set_name(ea, name, flags):
+            raise ValueError(f"Cannot restore name at {ea:#x}")
+    writes = perf_counter() - start
+    hidden = len(names.keys() - listed())
+    print(
+        json.dumps(
+            dict(
+                size=len(names),
+                original=len(original),
+                hidden=hidden,
+                raw_writes=writes,
+            )
+        ),
+        flush=True,
+    )
+    start = perf_counter()
+    ida_name.rebuild_nlist()
+    rebuild = perf_counter() - start
+    final = listed()
+    wrong = sum(ida_name.get_name(ea) != name for ea, name in names.items())
+    print(
+        json.dumps(
+            dict(
+                rebuild=rebuild,
+                total=writes + rebuild,
+                final=len(final),
+                missing=len(original - final),
+                extra=len(final - original),
+                wrong=wrong,
+            )
+        ),
+        flush=True,
+    )
+    if wrong or original != final:
+        raise ValueError("Rebuild failed to preserve names or list membership")
+
+
+def lazy_probe(names):
+    """Visit an increasing prefix of one plan without a remote review service."""
+    import ida_name
+    import ida_nalt
+    from ida_plugin import lumina_bulk as bulk
+    from ida_plugin.lumina_lazy import LazyNames
+
+    if len(names) < 500:
+        raise ValueError("Lazy probe requires at least 500 names")
+    digest = ida_nalt.retrieve_input_file_sha256()
+
+    def verify(ea):
+        # The source is this same build, not a live review or a different IDB.
+        if ea not in names or ida_nalt.retrieve_input_file_sha256() != digest:
+            raise ValueError("Wrong symbol fixture")
+
+    def check(count):
+        for i, (ea, name) in enumerate(names.items()):
+            expected = name if i < count else f"masked_symbol_{i}"
+            if ida_name.get_name(ea) != expected:
+                raise ValueError(f"Unexpected name at {ea:#x}")
+            if i < count and not ida_name.is_in_nlist(ea):
+                raise ValueError(f"Missing Names entry at {ea:#x}")
+
+    start = perf_counter()
+    plan = bulk.preview((ea, {"name": name}) for ea, name in names.items())
+    mid = perf_counter()
+    lazy = LazyNames(plan, verify)
+    staged = perf_counter()
+    check(0)
+    previous = 0
+    elapsed = 0.0
+    visits = {}
+    for count in (1, 100, 500):
+        start_visit = perf_counter()
+        for change in plan[previous:count]:
+            if not lazy.visit(change.address):
+                raise ValueError(f"Visit failed at {change.address:#x}")
+        elapsed += perf_counter() - start_visit
+        visits[count] = elapsed
+        if lazy.remaining != len(names) - count or lazy.visit(plan[0].address):
+            raise ValueError("Unexpected pending count or duplicate visit")
+        check(count)
+        previous = count
+    lazy.stop()
+    start_undo = perf_counter()
+    for _ in range(previous):
+        if bulk.undo() != 1:
+            raise ValueError("Lazy undo failed")
+    undo = perf_counter() - start_undo
+    check(0)
+    if bulk.pending():
+        raise ValueError("Unexpected recovery journal")
+    print(
+        json.dumps(
+            dict(
+                size=len(names),
+                preview=mid - start,
+                stage=staged - mid,
+                cumulative_visits=visits,
+                undo=undo,
+            )
+        ),
+        flush=True,
+    )
+
+
 def measure():
     import ida_auto
     import ida_name
@@ -151,6 +271,10 @@ def measure():
         if len(names) < 2048:
             raise ValueError("Cancellation requires at least 2048 names")
         cancel_probe(bulk.preview((ea, {"name": name}) for ea, name in names.items()))
+    if os.environ.get("BD_DEFER_LIST"):
+        return deferred_probe(names)
+    if os.environ.get("BD_LAZY"):
+        return lazy_probe(names)
     profile = bool(os.environ.get("BD_PROFILE"))
     for size in sorted({n for n in (3000, 30000, len(names)) if 0 < n <= len(names)}):
         sample = list(names.items())[:size]
@@ -200,7 +324,18 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser()
         parser.add_argument("database")
         parser.add_argument("--cancel", action="store_true")
-        parser.add_argument("--profile", action="store_true")
+        modes = parser.add_mutually_exclusive_group()
+        modes.add_argument("--profile", action="store_true")
+        modes.add_argument(
+            "--lazy",
+            action="store_true",
+            help="measure lazy visits instead of eager imports",
+        )
+        modes.add_argument(
+            "--defer-list",
+            action="store_true",
+            help="try raw SN_NOLIST writes and a single Names list rebuild",
+        )
         args = parser.parse_args()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp).resolve()
@@ -220,6 +355,8 @@ if __name__ == "__main__":
                     os.environ,
                     IDAUSR=str(path),
                     BD_CANCEL="1" if args.cancel else "",
+                    BD_DEFER_LIST="1" if args.defer_list else "",
+                    BD_LAZY="1" if args.lazy else "",
                     BD_PROFILE="1" if args.profile else "",
                     BD_RESTORE_CHILD=str(
                         Path(__file__).resolve().parents[2] / "python"

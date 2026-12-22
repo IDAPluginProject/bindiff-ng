@@ -156,3 +156,75 @@ between opportunities for Qt to handle input. Dispatch lag ranged from
 every changed function. A later click can take considerably longer to
 finish. These timings measure a programmatic button click, excluding
 physical input and display latency.
+
+## Importing on navigation versus renaming everything
+
+We reopened separate copies of the same pre-masked LLVM IDB in IDA 9.4
+on macOS. All 100,000 addresses and placeholder names were checked on
+open. These are elapsed seconds under variable machine load. Opening the
+IDB, masking, verification and saving are outside the timings.
+
+| Eager import | Preview | Apply | Inside `set_name` during apply | Undo |
+|---|---:|---:|---:|---:|
+| 3,000 | 0.028 | 2.481 | 2.313 | 2.569 |
+| 30,000 | 0.674 | 25.650 | 23.578 | 25.179 |
+| 100,000 | 2.117 | 88.876 | 79.162 | 92.930 |
+
+The eager run began with a cancellation probe. IDA dispatched Cancel
+13.0 ms after its scheduled time and finished restoring 1,043 changes
+within 963.4 ms of that time. Each subsequent eager import used one undo step.
+
+| Lazy plan of 100,000 names | Preview | Arm | First visit | 100 visits | 500 visits | Undo 500 |
+|---|---:|---:|---:|---:|---:|---:|
+| Run 1 | 1.371 | 0.040 | 3.522 | 4.202 | 6.852 | 3.271 |
+| Run 2, first visit profiled | 0.589 | 0.033 | 2.656 | 3.174 | 5.352 | 2.757 |
+
+Arming indexed the preview without renaming anything. Visit times are
+cumulative from the first visit and exclude preview and arming. The first
+rename can stall IDA. In run 2, the native `set_name` call alone took
+2.612 seconds. The second visit took about 6 ms. The profile does not
+identify which internal IDA operation caused the first spike.
+In a separate trial the read-only call `get_nlist_size()` took 4.027 s
+up front and the following visit took 0.033 s in the profiler (0.050 s
+including profiling overhead), suggesting the wait can move earlier.
+
+The lazy probe calls the importer directly and checks the fixture address
+and input digest. It excludes GUI polling, service requests and live review
+validation. It checked every name after each milestone, verified Names
+list visibility for visited functions and rejected duplicate visits.
+After 500 visits, 99,500 functions still had their placeholders.
+Undo required 500 individual operations. This approach saves work if
+you explore a small subset. It offers no evidence of faster writes if
+you need every name in the database.
+
+### Reproduce
+
+Run each mode separately with the symbol-bearing IDB. The public harness
+masks a fresh private copy each time. For the second lazy trial we also
+wrapped the first visit with Python's cProfile and timed the second visit
+separately.
+
+```sh
+python3 tools/scripts/lumina_symbol_restore.py llvm.dylib.i64 --profile --cancel
+python3 tools/scripts/lumina_symbol_restore.py llvm.dylib.i64 --lazy
+python3 tools/scripts/lumina_symbol_restore.py llvm.dylib.i64 --defer-list
+python3 tools/scripts/lumina_lazy_probe.py
+```
+
+### Deferring the Names list
+
+The small GUI probe confirmed that a name written with `SN_NOLIST` still
+resolved by address and name, but remained absent from the Names window
+even after saving and reopening. Calling `rebuild_nlist()` restored
+visibility in the small fixture. Reapplying the same name with ordinary
+flags also restored visibility. The probe used fixture review responses
+to check navigation, rejection of a revoked review, preservation of a
+manual edit and undo of the visited name.
+
+On LLVM, writing 100,000 names with `SN_NOLIST` took 43.788 seconds
+and hid all 100,000 from the list. Rebuilding took another 168.595 seconds.
+All 481,873 original addresses returned with no extras and all 100,000
+names were correct. The raw write and rebuild took **212.383 seconds**
+combined, even without the importer's validation, journal and undo path.
+For this workload the rebuild alone cost more than the complete eager
+import. The plugin keeps normal list visibility.

@@ -250,6 +250,12 @@ comparisons. Inspect the source match, review conflicting versions and
 choose which names, function types and comments to import. IDA writes
 to the active IDB. The browser keeps its own reversible overlay.
 
+To rename only the functions you explore in IDA, open **Bulk metadata…**,
+select **Name** alone, then click **Preview batch** → **Import names on visit**.
+Leave the dialog open while navigating. [This opt-in prototype](docs/lumina-roundtrip.md#import-names-on-visit)
+writes each visited name to the IDB with its own undo step. **Stop** discards
+pending imports and keeps completed renames.
+
 IDA bulk operations support cancellation and recovery after a process
 exit. See [recovery instructions](docs/lumina-roundtrip.md#recovering-an-interrupted-operation),
 [real-binary measurements](docs/lumina-real.md) and

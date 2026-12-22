@@ -88,3 +88,40 @@ def test_nested_batches(tmp_path):
     for expected in [{"name": "first"}, {}]:
         batch(store, "undo", batch=batch(store)["batch"])
         assert store.request(target(1, action="lookup"))["overlay"] == expected
+
+
+def test_single_visit_matches_batch_and_uses_target_lookup(tmp_path, monkeypatch):
+    import sqlite3
+
+    store = Store(tmp_path / "db")
+    first = accept(store, 1, "first")
+    accept(store, 2, "second")
+    statements = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+
+    def visit():
+        return request(
+            store,
+            dict(
+                binary="a" * 64, addresses=["0x1"], action="bulk_ida", selected=["name"]
+            ),
+        )
+
+    result = visit()
+    assert any("review.target =" in sql for sql in statements)
+    assert any("SELECT id FROM batch_history" in sql for sql in statements)
+    assert result["candidates"] == batch(store, "ida")["candidates"][:1]
+    other = accept(store, 1, "ambiguous")
+    assert visit()["conflicts"] == batch(store, "ida")["conflicts"] == 1
+    assert not visit()["candidates"]
+    for cid in (first, other):
+        store.request(target(1, action="review", candidate=cid, decision="rejected"))
+    assert not visit()["candidates"] and not visit()["conflicts"]
+    assert len(batch(store, "ida")["candidates"]) == 1

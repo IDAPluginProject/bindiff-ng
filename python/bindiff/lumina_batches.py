@@ -14,18 +14,24 @@ def _token(rows):
 
 def _preview(db, binary, allowed, fields, ida):
     # Multiple accepted candidates are a conflict even when field values agree.
+    if not allowed:
+        return [], 0
+    # Navigation requests one function. Seek directly in review's primary key.
+    single = len(allowed) == 1
+    operator = "=" if single else "GLOB"
+    target_key = binary + "@" + (next(iter(allowed)) if single else "*")
     rows = []
     conflicts = 0
     for target, count, cid, payload, rev, current, signature in db.execute(
-        """
+        f"""
         SELECT review.target, count(*), observation.id, observation.fields,
-               coalesce(overlay.revision,0), coalesce(overlay.fields,'{}'), identity.signature
+               coalesce(overlay.revision,0), coalesce(overlay.fields,'{{}}'), identity.signature
         FROM review JOIN observation ON review.candidate=observation.id
         LEFT JOIN review_identity AS identity ON identity.target=review.target AND identity.candidate=review.candidate
         LEFT JOIN overlay ON overlay.target=review.target
-        WHERE review.target GLOB ? AND decision='accepted'
+        WHERE review.target {operator} ? AND decision='accepted'
         GROUP BY review.target ORDER BY review.target""",
-        (binary + "@*",),
+        (target_key,),
     ):
         address = target.split("@")[1]
         if address not in allowed:
@@ -73,8 +79,9 @@ def request(store, body):
         )
         db.execute("""CREATE TABLE IF NOT EXISTS batch_history(
                    id INTEGER PRIMARY KEY AUTOINCREMENT, binary TEXT, changes TEXT)""")
+        projection = "id,changes" if action == "bulk_undo" else "id"
         last = db.execute(
-            "SELECT id,changes FROM batch_history WHERE binary=? ORDER BY id DESC LIMIT 1",
+            f"SELECT {projection} FROM batch_history WHERE binary=? ORDER BY id DESC LIMIT 1",
             (binary,),
         ).fetchone()
         if action == "bulk_undo":

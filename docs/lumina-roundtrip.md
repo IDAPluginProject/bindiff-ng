@@ -135,6 +135,34 @@ whichever comes first. A slow IDA call or disk write can exceed that target.
 After yielding, the importer rechecks each field before writing it. Use **Cancel operation** to roll back a partial
 import or undo. Rollback itself must finish before closing the dialog.
 
+### Import names on visit
+
+This IDA-only prototype lets you preview the whole comparison and pay the
+write cost only for functions you visit. Preview still checks the full list.
+
+1. Accept candidates in the inspector. Open **Bulk metadata…** with only
+   **Name** selected and click **Preview batch**.
+2. Review the proposed names and click **Import names on visit**.
+   Arming changes nothing in the IDB. Navigate to another reviewed function
+   with the dialog open. To rename your starting function, leave and revisit it.
+3. Check the pending count and IDA's Names window. A successful visit writes
+   a real IDB name. Pending names are absent from native name searches.
+4. Click **Stop** or close the dialog to discard the remaining queue.
+   **Undo last IDB batch** stops the queue and undoes one completed visit
+   at a time. A new preview also clears the queue.
+
+The dialog polls the current function every 100 ms and asks the service to
+recheck one accepted candidate in the background. Keep the service running.
+A brief visit can be skipped if you navigate away before the response.
+Return to that function to retry. The plugin checks the database, live
+function evidence and local name again before each write. A changed review,
+conflicting edit or failed check stops the queue. Preview again after
+resolving the conflict.
+
+Run `python3 tools/scripts/lumina_lazy_probe.py` on macOS with IDA 9.4
+to check navigation, native name visibility, manual edits and undo on a
+disposable fixture. The probe supplies its own review responses.
+
 ### Recovering an interrupted operation
 
 Each batch of up to 256 fields is journaled before writing. Reopen the original IDB at the same
